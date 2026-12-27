@@ -11,11 +11,13 @@ import FilterModal from '../components/FilterModal';
 import { useData } from '../context/DataContext';
 import {
   formatCurrency,
-  formatDateTime,
   formatPaymentMethod,
   formatPaymentType,
   getWhatsAppUrl,
 } from '../utils/formatters';
+
+import { paymentStatement } from '../utils/paymentStatement';
+import { dateRange } from '../utils/calendar';
 
 const PAGE_SIZE = 6;
 
@@ -49,11 +51,9 @@ export default function PembayaranPage() {
       setDateTo('');
       return;
     }
-    const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - (preset === 'today' ? 0 : preset === '7d' ? 7 : 30));
-    setDateFrom(start.toISOString().slice(0, 10));
-    setDateTo(end.toISOString().slice(0, 10));
+    const [from, to] = dateRange(preset);
+    setDateFrom(from);
+    setDateTo(to);
   };
 
   const resetFilters = () => {
@@ -67,7 +67,7 @@ export default function PembayaranPage() {
     setCurrentPage(1);
   };
 
-  const pendingList = allPayments.filter((p) => p.status !== 'terkonfirmasi');
+  const pendingList = allPayments.filter((p) => p.status === 'menunggu_konfirmasi');
   const approvedList = allPayments.filter((p) => p.status === 'terkonfirmasi');
 
   const baseList =
@@ -97,28 +97,7 @@ export default function PembayaranPage() {
   const totalTunai = allPayments.filter((p) => p.method === 'tunai').reduce((s, p) => s + p.amount, 0);
   const totalTerkonfirmasi = approvedList.reduce((s, p) => s + p.amount, 0);
 
-  // Build mutasi records with running saldo for ExportStatementModal
-  const mutasiRecords = (() => {
-    let saldo = 0;
-    return allPayments.map((p) => {
-      const reg = registrations.find((r) => r.id === p.registration_id);
-      const kredit = p.status === 'terkonfirmasi' ? p.amount : 0;
-      saldo += kredit;
-      return {
-        dateIso: p.created_at,
-        cells: [
-          formatDateTime(p.created_at),
-          p.payment_number,
-          `${reg?.child_name ?? 'Siswa'} (${reg?.registration_number ?? '-'}) — ${formatPaymentType(p.payment_type)}`,
-          formatPaymentMethod(p.method),
-          p.status === 'terkonfirmasi' ? 'Disetujui' : 'Menunggu Cek Admin',
-          0,
-          kredit,
-          saldo,
-        ],
-      };
-    });
-  })();
+  const mutasiRecords = exportOpen ? paymentStatement(allPayments, registrations) : [];
 
   return (
     <AppLayout
@@ -226,7 +205,7 @@ export default function PembayaranPage() {
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-zinc-200 bg-zinc-50/60">
-                  {['No. Transaksi', 'Siswa', 'Jenis & Metode', 'Nominal', 'Waktu', 'Status', 'Aksi'].map((col) => (
+                  {['No. Transaksi', 'Siswa', 'Jenis & Metode', 'Nominal', 'Tanggal Bayar', 'Status', 'Aksi'].map((col) => (
                     <th
                       key={col}
                       className={[
@@ -263,7 +242,7 @@ export default function PembayaranPage() {
                         <span className="font-semibold text-zinc-950 text-sm tabular-nums">{formatCurrency(p.amount)}</span>
                       </td>
                       <td className="py-3 px-3">
-                        <span className="text-zinc-500 text-xs tabular-nums">{formatDateTime(p.created_at)}</span>
+                        <span className="text-zinc-500 text-xs tabular-nums">{p.payment_date}</span>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <PaymentStatusBadge status={p.status} />
@@ -275,8 +254,8 @@ export default function PembayaranPage() {
                               href={getWhatsAppUrl(
                                 reg.parent_whatsapp,
                                 p.status !== 'terkonfirmasi'
-                                  ? `Halo Bapak/Ibu ${reg.parent_name}, kami dari admin Golden Combat Sport terkait bukti pembayaran ${reg.child_name} (${p.payment_number}). Mohon bantuannya untuk memeriksa/mengunggah ulang bukti transfer yang jelas melalui halaman Cek Status.`
-                                  : `Halo Bapak/Ibu ${reg.parent_name}, pembayaran atas nama ${reg.child_name} (${p.payment_number}) sebesar ${formatCurrency(p.amount)} telah kami konfirmasi lunas. Terima kasih!`
+                                  ? `Halo Bapak/Ibu ${reg.parent_name}, kami dari admin Golden Combat Sport terkait bukti pembayaran ananda ${reg.child_name} (${p.payment_number}). Mohon bantuannya untuk memeriksa/mengunggah ulang bukti transfer yang jelas melalui halaman Cek Status. Terima kasih.`
+                                  : `Halo Bapak/Ibu ${reg.parent_name}, pembayaran atas nama ananda ${reg.child_name} (${p.payment_number}) sebesar ${formatCurrency(p.amount)} telah kami konfirmasi lunas. Terima kasih!`
                               )}
                               target="_blank"
                               rel="noreferrer"
@@ -285,7 +264,7 @@ export default function PembayaranPage() {
                               WhatsApp
                             </a>
                           )}
-                          {p.status !== 'terkonfirmasi' ? (
+                          {p.status === 'menunggu_konfirmasi' ? (
                             <PrimaryButton
                               onClick={() => navigate(`/pembayaran/${p.id}`)}
                               className="text-xs h-8 px-3"
@@ -329,7 +308,7 @@ export default function PembayaranPage() {
         subtitle="Golden Combat Sport · Laporan Pemasukan"
         filenamePrefix="mutasi-rekening"
         headers={[
-          'Hari, Tanggal & Waktu',
+          'Tanggal Bayar',
           'No. Referensi',
           'Keterangan Mutasi',
           'Metode',
@@ -360,6 +339,7 @@ export default function PembayaranPage() {
             options: [
               { value: '', label: 'Semua Status' },
               { value: 'menunggu_konfirmasi', label: 'Menunggu Cek Admin' },
+              { value: 'perlu_perbaikan', label: 'Perlu Unggah Ulang' },
               { value: 'menunggu_pembayaran', label: 'Menunggu Pembayaran' },
               { value: 'terkonfirmasi', label: 'Sudah Disetujui' },
               { value: 'kedaluwarsa', label: 'Kedaluwarsa' },

@@ -8,6 +8,8 @@
     <div class="col-lg-8">
         <form method="POST" action="{{ route('admin.pembayaran.store') }}" enctype="multipart/form-data" class="a-card">
             @csrf
+            <input type="hidden" name="invoice_id" id="invoice_id">
+            @if (! $metode)<x-alert type="warning">Belum ada metode pembayaran aktif.</x-alert>@endif
             <div class="a-title">Form Catat Pembayaran</div><div class="a-sub">Gunakan untuk pembayaran tunai/transfer yang diterima langsung. Status pendaftar otomatis menjadi Aktif.</div>
 
             <div class="mb-3">
@@ -16,7 +18,7 @@
                     <option value="">— Pilih pendaftar —</option>
                     @foreach ($kandidat as $k)
                         @php($inv = $k->invoice->sortByDesc('id')->first())
-                        <option value="{{ $k->id }}" data-total="{{ $inv->total ?? 0 }}" @selected((int) old('pendaftar_id', $terpilih->id ?? 0) === $k->id)>{{ $k->no_registrasi }} — {{ $k->nama_lengkap }} ({{ \App\Helpers\Gcs::rupiah($inv->total ?? 0) }})</option>
+                        <option value="{{ $k->id }}" data-invoice="{{ $inv->id }}" data-total="{{ $inv->total }}" @selected((int) old('pendaftar_id', $terpilih->id ?? 0) === $k->id)>{{ $k->no_registrasi }} — {{ $k->nama_lengkap }} ({{ \App\Helpers\Gcs::rupiah($inv->total ?? 0) }})</option>
                     @endforeach
                 </select>
                 @error('pendaftar_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
@@ -27,8 +29,8 @@
                 <div class="col-md-6 mb-3">
                     <label class="form-label">Metode Pembayaran <span class="req">*</span></label>
                     <select name="metode" class="form-select @error('metode') is-invalid @enderror" required>
-                        <option value="tunai" @selected(old('metode', 'tunai') === 'tunai')>Tunai</option>
-                        <option value="transfer" @selected(old('metode') === 'transfer')>Transfer</option>
+                        @if (in_array('tunai', $metode, true))<option value="tunai" @selected(old('metode', 'tunai') === 'tunai')>Tunai</option>@endif
+                        @if (in_array('transfer', $metode, true))<option value="transfer" @selected(old('metode') === 'transfer')>Transfer</option>@endif
                     </select>
                     @error('metode')<div class="invalid-feedback">{{ $message }}</div>@enderror
                 </div>
@@ -63,7 +65,7 @@
                 @error('diterima')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
             </div>
 
-            <div class="d-flex justify-content-end gap-2"><a href="{{ route('admin.pembayaran.index') }}" class="btn btn-light">Batal</a><button class="btn btn-primary">Simpan &amp; Konfirmasi</button></div>
+            <div class="d-flex justify-content-end gap-2"><a href="{{ route('admin.pembayaran.index') }}" class="btn btn-light">Batal</a><button class="btn btn-primary" @disabled(! $metode)>Simpan &amp; Konfirmasi</button></div>
         </form>
     </div>
     <div class="col-lg-4">
@@ -82,6 +84,7 @@
         var jml = document.getElementById('jumlah');
         function isi() {
             var opt = sel.options[sel.selectedIndex];
+            document.getElementById('invoice_id').value = opt?.dataset.invoice || '';
             if (opt && opt.dataset.total && (!jml.value || jml.dataset.auto === '1')) { jml.value = opt.dataset.total; jml.dataset.auto = '1'; }
         }
         jml.addEventListener('input', function () { jml.dataset.auto = '0'; });

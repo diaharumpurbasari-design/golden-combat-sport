@@ -1,26 +1,44 @@
+import { useSave } from '../hooks/useSave';
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
 import { OutlinedButton, PrimaryButton } from '../components/Buttons';
 import { useAuth } from '../context/AuthContext';
-import { mockPayments, mockRegistrations } from '../data/mockData';
+import { useData } from '../context/DataContext';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
 
 export default function KonfirmasiPembayaranPage() {
+  const { save, saving, saveError } = useSave();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user, addActivityLog } = useAuth();
-  const payment = mockPayments.find((p) => p.id === id) ?? mockPayments[1];
-  const reg = mockRegistrations.find((r) => r.id === payment.registration_id);
+  const { payments, registrations, approvePayment } = useData();
+  const payment = payments.find((p) => p.id === id);
+  const reg = registrations.find((r) => r.id === payment?.registration_id);
 
   const [catatan, setCatatan] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  const totalTagihan = reg?.package === 'paket_1' ? 300000 : 400000;
+  if (!payment) {
+    return (
+      <AppLayout title="Cek Bukti & Konfirmasi Pembayaran">
+        <div className="bg-white border border-zinc-200 rounded-xl p-8 text-center space-y-3 max-w-lg mx-auto">
+          <p className="text-sm font-semibold text-zinc-950">Data Pembayaran Tidak Ditemukan</p>
+          <p className="text-xs text-zinc-500">Belum ada pembayaran di database atau ID pembayaran tidak valid.</p>
+          <OutlinedButton onClick={() => navigate('/pembayaran')} className="h-9 px-4 text-xs">
+            Kembali ke Daftar Pembayaran
+          </OutlinedButton>
+        </div>
+      </AppLayout>
+    );
+  }
 
-  const handleConfirm = () => {
+  const totalTagihan = payment.amount;
+
+  const handleConfirm = async () => {
     if (!confirmed) return;
+    if (!await save(() => approvePayment(payment.id, user?.name ?? 'Admin'))) return;
     addActivityLog({
       admin_name: user?.name ?? 'Admin',
       activity_type: 'Setujui Pembayaran',
@@ -49,6 +67,7 @@ export default function KonfirmasiPembayaranPage() {
         </OutlinedButton>
       </div>
 
+      {saveError && <p role="alert" className="text-rose-700 text-sm mb-4">{saveError}</p>}
       {submitted ? (
         <div className="bg-white border border-zinc-200 rounded-xl p-8 max-w-lg mx-auto text-center space-y-4">
           <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
@@ -118,7 +137,7 @@ export default function KonfirmasiPembayaranPage() {
               >
                 Minta Orang Tua Unggah Ulang
               </OutlinedButton>
-              <PrimaryButton disabled={!confirmed} onClick={handleConfirm}>
+              <PrimaryButton disabled={!confirmed || saving || payment.status !== 'menunggu_konfirmasi'} onClick={handleConfirm}>
                 Setujui &amp; Aktifkan Siswa
               </PrimaryButton>
             </div>

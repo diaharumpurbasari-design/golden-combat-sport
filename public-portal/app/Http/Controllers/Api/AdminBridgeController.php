@@ -2,9 +2,8 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Helpers\CodeGenerator;
+use App\Helpers\Gcs;
 use App\Http\Controllers\Controller;
-use App\Models\Invoice;
 use App\Models\Jadwal;
 use App\Models\LogAktivitas;
 use App\Models\Paket;
@@ -13,11 +12,17 @@ use App\Models\Pendaftar;
 use App\Models\PengaturanPembayaran;
 use App\Models\Program;
 use App\Models\User;
+use App\Services\Pendaftaran;
+use App\Services\Tarif;
+use App\Services\TransaksiPembayaran;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class AdminBridgeController extends Controller
 {
@@ -67,17 +72,18 @@ class AdminBridgeController extends Controller
 
         $regulerRows = Pendaftar::withTrashed()
             ->where('tipe', 'reguler')
-            ->with(['program', 'paket', 'jadwal'])
+            ->withExists(['invoice as sudah_lunas' => fn ($q) => $q->where('status', 'Lunas')])
+            ->with(['program', 'paket', 'jadwal', 'sesiLatihan', 'invoiceTerbaru'])
             ->latest()
             ->get();
 
         $trialRows = Pendaftar::withTrashed()
             ->where('tipe', 'free_trial')
-            ->with(['program', 'jadwal'])
+            ->with(['program', 'jadwal', 'sesiLatihan'])
             ->latest()
             ->get();
 
-        $paymentRows = Pembayaran::with(['pendaftar', 'pengonfirmasi', 'invoice'])
+        $paymentRows = Pembayaran::with(['pendaftar', 'pengonfirmasi', 'invoice', 'buktiTambahan'])
             ->latest()
             ->get();
 
@@ -128,68 +134,65 @@ class AdminBridgeController extends Controller
             'freeTrials'      => $trialRows->map(fn (Pendaftar $p) => $this->mapFreeTrial($p))->values(),
             'payments'        => $paymentRows->map(fn (Pembayaran $pay) => $this->mapPayment($pay))->values(),
             'paymentChannels' => $channels,
-            'branches'        => Program::urut()->pluck('nama')->values(),
+            'packages'        => Paket::orderBy('urutan')->get()
+                ->map(fn (Paket $pk) => $this->mapPaket($pk))->values(),
+            'settings'        => $this->mapSettings($pengaturan),
+            'branches'        => Program::aktif()->urut()->pluck('nama')->values(),
             'activityLogs'    => $logs,
             'users'           => $usersPayload,
         ]);
     }
 
+    private function registrationRules(bool $edit = false): array
+    {
+        $required = $edit ? ['sometimes', 'required'] : ['required'];
+
+        return [
+            'child_name'       => [...$required, 'string', 'max:120'],
+            'gender'           => ['nullable', 'in:laki_laki,perempuan'],
+            'birth_place'      => ['nullable', 'string', 'max:100'],
+            'birth_date'       => [...$required, 'date_format:Y-m-d', 'before:today'],
+            'address'          => ['nullable', 'string', 'max:200'],
+            'health_history'   => ['nullable', 'string', 'max:1000'],
+            'parent_name'      => [...$required, 'string', 'max:120'],
+            'parent_whatsapp'  => [...$required, 'string', 'max:25'],
+            'parent_instagram' => ['nullable', 'string', 'max:60'],
+            'package'          => ['nullable', 'in:paket_1,paket_2'],
+            'schedule'         => ['nullable', 'in:kamis,sabtu,sabtu_kamis,belum_ditentukan'],
+            'martial_art'      => ['nullable', 'string', 'max:100'],
+            'status'           => ['nullable', $edit ? 'in:aktif,draft,menunggu_pembayaran,kedaluwarsa' : 'in:aktif,draft,menunggu_pembayaran'],
+        ];
+    }
+
     public function storeRegistration(Request $request)
     {
-        $data = $request->validate([
-            'child_name'       => ['required', 'string', 'max:120'],
-            'gender'           => ['nullable', 'string'],
-            'birth_place'      => ['nullable', 'string', 'max:100'],
-            'birth_date'       => ['nullable', 'date'],
-            'address'          => ['nullable', 'string', 'max:250'],
-            'health_history'   => ['nullable', 'string', 'max:500'],
-            'parent_name'      => ['required', 'string', 'max:120'],
-            'parent_whatsapp'  => ['required', 'string', 'max:25'],
-            'parent_instagram' => ['nullable', 'string', 'max:60'],
-            'package'          => ['nullable', 'string'],
-            'schedule'         => ['nullable', 'string'],
-            'martial_art'      => ['nullable', 'string'],
-            'status'           => ['nullable', 'string'],
-        ]);
-
+        $data = $request->validate($this->registrationRules());
         $created = $this->createRegulerRecord($data);
-
-        LogAktivitas::catat(
-            'tambah_pendaftar',
-            "Admin mendaftarkan {$created->nama_lengkap} ({$created->no_registrasi})",
-            $created->id
-        );
 
         return response()->json($this->mapRegistration($created->fresh(['program', 'paket', 'jadwal'])), 201);
     }
 
     public function importRegistrations(Request $request)
     {
-        $payload = $request->validate([
-            'rows'                    => ['required', 'array', 'min:1'],
-            'rows.*.child_name'       => ['required', 'string', 'max:120'],
-            'rows.*.gender'           => ['nullable', 'string'],
-            'rows.*.birth_date'       => ['nullable', 'date'],
-            'rows.*.address'          => ['nullable', 'string', 'max:250'],
-            'rows.*.parent_name'      => ['required', 'string', 'max:120'],
-            'rows.*.parent_whatsapp'  => ['required', 'string', 'max:25'],
-            'rows.*.package'          => ['nullable', 'string'],
-            'rows.*.schedule'         => ['nullable', 'string'],
-            'rows.*.status'           => ['nullable', 'string'],
-        ]);
-
-        $createdList = [];
-        foreach ($payload['rows'] as $row) {
-            $createdList[] = $this->mapRegistration(
-                $this->createRegulerRecord($row)->fresh(['program', 'paket', 'jadwal'])
-            );
+        $rules = ['rows' => ['required', 'array', 'min:1', 'max:500'], 'rows.*' => ['array']];
+        foreach ($this->registrationRules() as $field => $fieldRules) {
+            $rules['rows.*.'.$field] = $fieldRules;
         }
+        $payload = $request->validate($rules);
 
-        LogAktivitas::catat(
-            'import_csv_siswa',
-            'Import CSV: menambahkan ' . count($createdList) . ' data siswa lama ke database',
-            null
-        );
+        $createdList = DB::transaction(function () use ($payload) {
+            $created = [];
+            foreach ($payload['rows'] as $i => $row) {
+                try {
+                    $created[] = $this->mapRegistration($this->createRegulerRecord($row)->load(['program', 'paket', 'jadwal']));
+                } catch (ValidationException $e) {
+                    throw ValidationException::withMessages(['rows.'.$i => 'Baris '.($i + 2).' gagal. '.$e->getMessage()]);
+                }
+            }
+            LogAktivitas::catat('import_csv_siswa', 'Impor CSV '.count($created).' siswa');
+
+            return $created;
+        }, 3);
 
         return response()->json(['created' => $createdList], 201);
     }
@@ -197,7 +200,7 @@ class AdminBridgeController extends Controller
     public function updateRegistration(Request $request, int $id)
     {
         $pendaftar = Pendaftar::withTrashed()->where('tipe', 'reguler')->findOrFail($id);
-        $data = $request->all();
+        $data = $request->validate($this->registrationRules(true));
 
         $updates = [];
         if (isset($data['child_name'])) {
@@ -222,22 +225,17 @@ class AdminBridgeController extends Controller
             $updates['nama_ortu'] = trim((string) $data['parent_name']);
         }
         if (isset($data['parent_whatsapp'])) {
-            $updates['whatsapp'] = preg_replace('/[^0-9+]/', '', (string) $data['parent_whatsapp']);
+            $updates['whatsapp'] = (string) $data['parent_whatsapp'];
         }
         if (isset($data['parent_instagram'])) {
             $updates['instagram'] = trim((string) $data['parent_instagram']);
         }
         if (isset($data['package'])) {
-            $paket = $this->resolvePaket((string) $data['package']);
-            if ($paket) {
-                $updates['paket_id'] = $paket->id;
-            }
+            $paket = $this->resolvePaket($data['package']);
+            $updates['paket_id'] = $paket->id;
         }
         if (isset($data['schedule'])) {
-            $jadwal = $this->resolveJadwal((string) $data['schedule']);
-            if ($jadwal) {
-                $updates['jadwal_id'] = $jadwal->id;
-            }
+            $updates['jadwal_id'] = $this->resolveJadwal($data['schedule'], $paket ?? $pendaftar->paket)?->id;
         }
         if (isset($data['status'])) {
             $mapped = match ($data['status']) {
@@ -247,54 +245,46 @@ class AdminBridgeController extends Controller
                 default       => 'Menunggu Pembayaran',
             };
             $updates['status'] = $mapped;
-
-            if ($data['status'] === 'kedaluwarsa' && ! $pendaftar->trashed()) {
-                $pendaftar->update($updates);
-                $pendaftar->delete();
-                LogAktivitas::catat('arsip_pendaftar', "Mengarsipkan data {$pendaftar->nama_lengkap} ({$pendaftar->no_registrasi})", $pendaftar->id);
-                return response()->json($this->mapRegistration($pendaftar->fresh(['program', 'paket', 'jadwal'])));
-            }
-
-            if ($data['status'] !== 'kedaluwarsa' && $pendaftar->trashed()) {
-                $pendaftar->restore();
-            }
         }
+        $arsip = isset($data['status']) ? $data['status'] === 'kedaluwarsa' : null;
+        $pendaftar = Pendaftaran::ubah($pendaftar->id, $updates, $arsip);
 
-        if (! empty($updates)) {
-            $pendaftar->update($updates);
-            LogAktivitas::catat('edit_pendaftar', "Memperbarui data {$pendaftar->nama_lengkap} ({$pendaftar->no_registrasi})", $pendaftar->id);
-        }
+        return response()->json($this->mapRegistration($pendaftar->load(['program', 'paket', 'jadwal'])));
+    }
 
-        return response()->json($this->mapRegistration($pendaftar->fresh(['program', 'paket', 'jadwal'])));
+    private function trialRules(bool $edit = false): array
+    {
+        $required = $edit ? ['sometimes', 'required'] : ['required'];
+
+        return [
+            'child_name'         => [...$required, 'string', 'max:120'],
+            'parent_name'        => [...$required, 'string', 'max:120'],
+            'parent_whatsapp'    => [...$required, 'string', 'max:25'],
+            'confirmed_schedule' => ['nullable', 'string', 'max:2000'],
+            'birth_date'         => [...$required, 'date_format:Y-m-d', 'before:today'],
+            'gender'             => ['nullable', 'in:Laki-laki,Perempuan'],
+            'trial_period_start' => ['required_with:trial_period_end', 'date_format:Y-m-d'],
+            'trial_period_end'   => ['required_with:trial_period_start', 'date_format:Y-m-d', 'after_or_equal:trial_period_start'],
+            'schedule'           => ['nullable', 'in:kamis,sabtu,belum_ditentukan'],
+            'martial_art'        => ['nullable', 'string', 'max:100'],
+            'status'             => ['nullable', 'in:menunggu_konfirmasi,terkonfirmasi,sedang_berjalan,selesai,dibatalkan'],
+        ];
     }
 
     public function storeFreeTrial(Request $request)
     {
-        $data = $request->validate([
-            'child_name'         => ['required', 'string', 'max:120'],
-            'parent_name'        => ['required', 'string', 'max:120'],
-            'parent_whatsapp'    => ['required', 'string', 'max:25'],
-            'confirmed_schedule' => ['nullable', 'string', 'max:255'],
-            'martial_art'        => ['nullable', 'string', 'max:60'],
-            'status'             => ['nullable', 'string'],
-        ]);
+        $data = $request->validate($this->trialRules());
 
-        $program = Program::where('nama', $data['martial_art'] ?? 'Pencak Silat')->first()
-            ?? Program::aktif()->first()
-            ?? Program::first();
+        $program = $this->resolveProgram($data['martial_art'] ?? null);
 
-        do {
-            $code = CodeGenerator::generate('TRL');
-        } while (Pendaftar::withTrashed()->where('no_registrasi', $code)->exists());
-
-        $pendaftar = Pendaftar::create([
-            'no_registrasi'     => $code,
-            'token'             => Str::random(32),
+        $pendaftar = Pendaftaran::daftar([
             'tipe'              => 'free_trial',
             'nama_lengkap'      => trim($data['child_name']),
-            'jenis_kelamin'     => 'Laki-laki',
+            'jenis_kelamin'     => $data['gender'] ?? 'Laki-laki',
             'tempat_lahir'      => 'Jakarta',
-            'tanggal_lahir'     => '2017-01-01',
+            'tanggal_lahir'     => $data['birth_date'],
+            'trial_mulai'       => $data['trial_period_start'] ?? null,
+            'trial_selesai'     => $data['trial_period_end'] ?? null,
             'jalan'             => '-',
             'nomor_rumah'       => '-',
             'rt'                => '000',
@@ -307,12 +297,11 @@ class AdminBridgeController extends Controller
             'riwayat_kesehatan' => 'Tidak ada',
             'nama_ortu'         => trim($data['parent_name']),
             'whatsapp'          => preg_replace('/\D+/', '', $data['parent_whatsapp']),
-            'program_id'        => $program?->id,
+            'program_id'        => $program->id,
             'status'            => $this->mapTrialStatusToDb($data['status'] ?? 'menunggu_konfirmasi'),
+            'jadwal_id'         => $this->resolveJadwal($data['schedule'] ?? 'belum_ditentukan')?->id,
             'catatan_admin'     => trim(($data['confirmed_schedule'] ?? '') . ' [walk_in]'),
         ]);
-
-        LogAktivitas::catat('tambah_trial', "Mendaftarkan Coba Gratis {$pendaftar->nama_lengkap} ({$pendaftar->no_registrasi})", $pendaftar->id);
 
         return response()->json($this->mapFreeTrial($pendaftar->fresh(['program', 'jadwal'])), 201);
     }
@@ -320,9 +309,13 @@ class AdminBridgeController extends Controller
     public function updateFreeTrial(Request $request, int $id)
     {
         $pendaftar = Pendaftar::withTrashed()->where('tipe', 'free_trial')->findOrFail($id);
-        $data = $request->all();
+        $data = $request->validate($this->trialRules(true));
 
         $updates = [];
+        if (isset($data['trial_period_start'], $data['trial_period_end'])) {
+            $updates['trial_mulai'] = $data['trial_period_start'];
+            $updates['trial_selesai'] = $data['trial_period_end'];
+        }
         if (isset($data['child_name'])) {
             $updates['nama_lengkap'] = trim((string) $data['child_name']);
         }
@@ -330,131 +323,89 @@ class AdminBridgeController extends Controller
             $updates['nama_ortu'] = trim((string) $data['parent_name']);
         }
         if (isset($data['parent_whatsapp'])) {
-            $updates['whatsapp'] = preg_replace('/[^0-9+]/', '', (string) $data['parent_whatsapp']);
+            $updates['whatsapp'] = (string) $data['parent_whatsapp'];
         }
         if (array_key_exists('confirmed_schedule', $data)) {
-            $updates['catatan_admin'] = trim((string) $data['confirmed_schedule']);
+            $asal = str_contains((string) $pendaftar->catatan_admin, '[walk_in]') ? ' [walk_in]' : '';
+            $updates['catatan_admin'] = trim((string) $data['confirmed_schedule'].$asal);
+        }
+        if (isset($data['schedule'])) {
+            $updates['jadwal_id'] = $this->resolveJadwal((string) $data['schedule'])?->id;
         }
         if (isset($data['status'])) {
             $updates['status'] = $this->mapTrialStatusToDb((string) $data['status']);
-            if ($data['status'] === 'dibatalkan' && ! $pendaftar->trashed()) {
-                $pendaftar->update($updates);
-                $pendaftar->delete();
-                LogAktivitas::catat('arsip_trial', "Mengarsipkan Coba Gratis {$pendaftar->nama_lengkap} ({$pendaftar->no_registrasi})", $pendaftar->id);
-                return response()->json($this->mapFreeTrial($pendaftar->fresh(['program', 'jadwal'])));
-            }
-            if ($data['status'] !== 'dibatalkan' && $pendaftar->trashed()) {
-                $pendaftar->restore();
-            }
         }
+        $arsip = isset($data['status']) ? $data['status'] === 'dibatalkan' : null;
+        $pendaftar = Pendaftaran::ubah($pendaftar->id, $updates, $arsip);
 
-        if (! empty($updates)) {
-            $pendaftar->update($updates);
-            LogAktivitas::catat('edit_trial', "Memperbarui Coba Gratis {$pendaftar->nama_lengkap} ({$pendaftar->no_registrasi})", $pendaftar->id);
-        }
-
-        return response()->json($this->mapFreeTrial($pendaftar->fresh(['program', 'jadwal'])));
+        return response()->json($this->mapFreeTrial($pendaftar->load(['program', 'jadwal'])));
     }
 
     public function storePayment(Request $request)
     {
+        $aktif = PengaturanPembayaran::saatIni()->metodeAktif();
+        if (in_array('transfer', $aktif, true)) {
+            $aktif[] = 'transfer_manual';
+        }
         $data = $request->validate([
             'registration_id' => ['required', 'integer', 'exists:pendaftar,id'],
             'payment_type'    => ['nullable', 'string'],
-            'method'          => ['required', 'string'],
+            'invoice_id'      => ['sometimes', 'required', 'integer', 'min:1'],
+            'last_invoice_id' => ['sometimes', 'required', 'integer', 'min:0'],
+            'method'          => ['required', Rule::in($aktif)],
             'amount'          => ['required', 'integer', 'min:0'],
             'payment_date'    => ['nullable', 'date'],
             'admin_note'      => ['nullable', 'string', 'max:1000'],
-        ]);
+            'duration_months' => ['nullable', 'integer', 'in:1,3,6,12'],
+            'discount_amount' => ['nullable', 'integer', 'min:0'],
+            'discount_reason' => ['nullable', 'string', 'max:120'],
+            'lampiran'        => ['sometimes', 'array'],
+            'lampiran.*.file' => ['required', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+            'lampiran.*.catatan' => ['nullable', 'string', 'max:255'],
+        ], ['method.in' => 'Metode pembayaran sudah tidak tersedia.']);
 
-        $pendaftar = Pendaftar::findOrFail($data['registration_id']);
-        $invoice = $pendaftar->invoice()->latest('id')->first();
-
-        do {
-            $noPembayaran = CodeGenerator::generate('PYM');
-        } while (Pembayaran::where('no_pembayaran', $noPembayaran)->exists());
-
+        $durasi = (int) ($data['duration_months'] ?? 1);
+        $diskon = (int) ($data['discount_amount'] ?? 0);
+        $perpanjangan = ($data['payment_type'] ?? '') === 'iuran_bulan_berikutnya';
         $metode = $data['method'] === 'tunai' ? 'tunai' : 'transfer';
-        $jenis = ($data['payment_type'] ?? '') === 'iuran_bulan_berikutnya'
-            ? 'Perpanjangan Iuran Bulanan'
-            : 'Registrasi + Iuran Bulan Pertama';
 
-        $pay = Pembayaran::create([
-            'no_pembayaran' => $noPembayaran,
-            'pendaftar_id'  => $pendaftar->id,
-            'invoice_id'    => $invoice?->id,
-            'jenis'         => $jenis,
-            'metode'        => $metode,
-            'jumlah'        => (int) $data['amount'],
-            'status'        => 'Menunggu Konfirmasi',
-            'tanggal_bayar' => $data['payment_date'] ?? now()->toDateString(),
-            'catatan'       => $data['admin_note'] ?? null,
+        $catatan = trim((string) ($data['admin_note'] ?? ''));
+        if ($diskon > 0) {
+            $alasan = trim((string) ($data['discount_reason'] ?? ''));
+            $catatan = trim($catatan . ' Potongan ' . number_format($diskon, 0, ',', '.') . ' (' . ($alasan ?: 'beasiswa') . ').');
+        }
+
+        $pembayaran = TransaksiPembayaran::catat((int) $data['registration_id'], [
+            'metode' => $metode,
+            'invoice_id' => $data['invoice_id'] ?? null,
+            'last_invoice_id' => $data['last_invoice_id'] ?? null,
+            'perpanjangan' => $perpanjangan,
+            'durasi_bulan' => $durasi,
+            'diskon' => $diskon,
+            'jumlah' => $data['amount'],
+            'tanggal_bayar' => $data['payment_date'] ?? null,
+            'catatan' => $catatan ?: null,
+            'lampiran' => $data['lampiran'] ?? [],
+            'pengunggah' => $request->attributes->get('api_user')?->name ?? 'Admin',
         ]);
 
-        LogAktivitas::catat(
-            'catat_pembayaran',
-            "Mencatat pembayaran {$noPembayaran} sebesar Rp" . number_format((int) $data['amount'], 0, ',', '.'),
-            $pendaftar->id
-        );
-
-        return response()->json($this->mapPayment($pay->fresh(['pendaftar', 'pengonfirmasi', 'invoice'])), 201);
+        return response()->json($this->mapPayment($pembayaran->load(['pendaftar', 'pengonfirmasi', 'invoice'])), 201);
     }
 
     public function approvePayment(Request $request, int $id)
     {
-        /** @var User|null $actor */
-        $actor = $request->attributes->get('api_user');
-        $pay = Pembayaran::with(['pendaftar', 'invoice'])->findOrFail($id);
+        $pay = TransaksiPembayaran::verifikasi(Pembayaran::findOrFail($id), $request->attributes->get('api_user')?->id);
 
-        DB::transaction(function () use ($pay, $actor) {
-            $pay->update([
-                'status'            => 'Terkonfirmasi',
-                'dikonfirmasi_oleh' => $actor?->id,
-                'dikonfirmasi_at'   => now(),
-            ]);
-
-            $pay->invoice?->update([
-                'status'   => 'Lunas',
-                'lunas_at' => now(),
-            ]);
-
-            $pay->pendaftar?->update(['status' => 'Aktif']);
-
-            LogAktivitas::catat(
-                'konfirmasi_pembayaran',
-                "Menyetujui pembayaran {$pay->no_pembayaran} dan mengaktifkan {$pay->pendaftar?->nama_lengkap}",
-                $pay->pendaftar_id
-            );
-        });
-
-        return response()->json($this->mapPayment($pay->fresh(['pendaftar', 'pengonfirmasi', 'invoice'])));
+        return response()->json($this->mapPayment($pay->load(['pendaftar', 'pengonfirmasi', 'invoice'])));
     }
 
     public function requestReupload(Request $request, int $id)
     {
-        /** @var User|null $actor */
-        $actor = $request->attributes->get('api_user');
-        $data = $request->validate([
-            'reason' => ['required', 'string', 'max:500'],
-        ]);
+        $data = $request->validate(['reason' => ['required', 'string', 'max:500']]);
+        $pay = TransaksiPembayaran::verifikasi(Pembayaran::findOrFail($id), $request->attributes->get('api_user')?->id,
+            'Minta unggah ulang: '.trim($data['reason']));
 
-        $pay = Pembayaran::with(['pendaftar'])->findOrFail($id);
-        $pay->update([
-            'status'            => 'Ditolak',
-            'catatan'           => 'Minta unggah ulang: ' . trim($data['reason']),
-            'dikonfirmasi_oleh' => $actor?->id,
-            'dikonfirmasi_at'   => now(),
-        ]);
-
-        $pay->pendaftar?->update(['status' => 'Menunggu Pembayaran']);
-
-        LogAktivitas::catat(
-            'tolak_pembayaran',
-            "Meminta unggah ulang bukti {$pay->no_pembayaran}: {$data['reason']}",
-            $pay->pendaftar_id
-        );
-
-        return response()->json($this->mapPayment($pay->fresh(['pendaftar', 'pengonfirmasi', 'invoice'])));
+        return response()->json($this->mapPayment($pay->load(['pendaftar', 'pengonfirmasi', 'invoice'])));
     }
 
     public function updatePaymentNote(Request $request, int $id)
@@ -479,8 +430,14 @@ class AdminBridgeController extends Controller
             'password' => ['nullable', 'string', 'min:8'],
         ]);
 
+        /** @var User|null $actor */
+        $actor = $request->attributes->get('api_user');
         $dbRole = $data['role'] === 'super_admin' ? 'admin' : 'karyawan';
         $email = strtolower(trim($data['email']));
+
+        if ($actor && strtolower($actor->email) === $email && $dbRole !== $actor->role) {
+            return response()->json(['message' => 'Anda tidak dapat menurunkan hak akses akun sendiri.'], 422);
+        }
 
         $payload = [
             'name'      => trim($data['name']),
@@ -501,7 +458,12 @@ class AdminBridgeController extends Controller
     public function toggleUser(Request $request, int $id)
     {
         $this->ensureSuperAdmin($request);
+        /** @var User|null $actor */
+        $actor = $request->attributes->get('api_user');
         $user = User::findOrFail($id);
+        if ($actor && $user->id === $actor->id) {
+            return response()->json(['message' => 'Anda tidak dapat menonaktifkan akun sendiri.'], 422);
+        }
         $user->update(['is_active' => ! $user->is_active]);
         LogAktivitas::catat('status_admin', "Mengubah status akun {$user->email} menjadi " . ($user->is_active ? 'Aktif' : 'Nonaktif'));
 
@@ -511,7 +473,12 @@ class AdminBridgeController extends Controller
     public function deleteUser(Request $request, int $id)
     {
         $this->ensureSuperAdmin($request);
+        /** @var User|null $actor */
+        $actor = $request->attributes->get('api_user');
         $user = User::findOrFail($id);
+        if ($actor && $user->id === $actor->id) {
+            return response()->json(['message' => 'Anda tidak dapat menghapus akun sendiri.'], 422);
+        }
         $email = $user->email;
         $user->delete();
         LogAktivitas::catat('hapus_admin', "Menghapus akun admin {$email}");
@@ -533,12 +500,87 @@ class AdminBridgeController extends Controller
     public function updateSettings(Request $request)
     {
         $this->ensureSuperAdmin($request);
-        $pengaturan = PengaturanPembayaran::saatIni();
-        $data = $request->only(['nama_bank', 'no_rekening', 'atas_nama', 'transfer_aktif', 'tunai_aktif', 'instruksi_tunai', 'whatsapp_admin']);
-        $pengaturan->update($data);
-        LogAktivitas::catat('ubah_pengaturan', 'Memperbarui pengaturan rekening/metode pembayaran');
+        $data = $request->validate([
+            'nama_bank' => ['nullable', 'string', 'max:60'],
+            'no_rekening' => ['nullable', 'string', 'max:40'],
+            'atas_nama' => ['nullable', 'string', 'max:100'],
+            'biaya_registrasi' => ['sometimes', 'required', 'integer', 'min:0', 'max:4294967295'],
+            'transfer_aktif' => ['sometimes', 'boolean'],
+            'tunai_aktif' => ['sometimes', 'boolean'],
+            'instruksi_tunai' => ['nullable', 'string', 'max:1000'],
+            'whatsapp_admin' => ['nullable', 'regex:/^[0-9]{10,15}$/'],
+        ], ['whatsapp_admin.regex' => 'Nomor WhatsApp harus berisi 10–15 digit.']);
 
-        return response()->json($pengaturan);
+        return response()->json($this->mapSettings(Tarif::simpanPengaturan($data)));
+    }
+
+    public function updatePaket(Request $request, int $id)
+    {
+        $this->ensureSuperAdmin($request);
+        $data = $request->validate([
+            'nama'      => ['sometimes', 'required', 'string', 'max:80'],
+            'frekuensi' => ['nullable', 'string', 'max:40'],
+            'harga'     => ['sometimes', 'required', 'integer', 'min:0', 'max:4294967295'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+
+        $paket = Tarif::ubahPaket($id, $data);
+
+        return response()->json($this->mapPaket($paket));
+    }
+
+    public function storePaket(Request $request)
+    {
+        $this->ensureSuperAdmin($request);
+        $data = $request->validate([
+            'nama'      => ['required', 'string', 'max:80'],
+            'frekuensi' => ['nullable', 'string', 'max:40'],
+            'harga'     => ['required', 'integer', 'min:0', 'max:4294967295'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        $n = Paket::where('tipe', 'bulanan')->count() + 1;
+        do {
+            $kode = 'PAKET' . $n++;
+        } while (Paket::where('kode', $kode)->exists());
+
+        $paket = Paket::create([
+            'kode'      => $kode,
+            'nama'      => $data['nama'],
+            'tipe'      => 'bulanan',
+            'frekuensi' => $data['frekuensi'] ?? null,
+            'harga'     => (int) $data['harga'],
+            'is_active' => $data['is_active'] ?? true,
+            'urutan'    => ((int) Paket::max('urutan')) + 1,
+        ]);
+
+        LogAktivitas::catat('tambah_paket', "Menambahkan paket {$paket->nama} (Rp" . number_format($paket->harga, 0, ',', '.') . ')');
+
+        return response()->json($this->mapPaket($paket), 201);
+    }
+
+    public function destroyPaket(Request $request, int $id)
+    {
+        $this->ensureSuperAdmin($request);
+        Tarif::hapusPaket($id);
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function storePaymentProof(Request $request, int $id)
+    {
+        $data = $request->validate([
+            'bukti' => ['required', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+            'catatan' => ['nullable', 'string', 'max:255'],
+        ], [
+            'bukti.mimes' => 'Bukti harus berupa JPG, PNG, atau PDF.',
+            'bukti.max'   => 'Ukuran bukti maksimal 5 MB.',
+        ]);
+
+        $pay = TransaksiPembayaran::tambahBukti($id, $data['bukti'],
+            $request->attributes->get('api_user')?->name ?? 'Admin', $data['catatan'] ?? null);
+
+        return response()->json($this->mapPayment($pay->load(['pendaftar', 'pengonfirmasi', 'invoice', 'buktiTambahan'])), 201);
     }
 
     private function ensureSuperAdmin(Request $request): void
@@ -550,107 +592,78 @@ class AdminBridgeController extends Controller
 
     private function createRegulerRecord(array $data): Pendaftar
     {
-        $program = Program::where('nama', $data['martial_art'] ?? 'Pencak Silat')->first()
-            ?? Program::aktif()->first()
-            ?? Program::first();
+        $program = $this->resolveProgram($data['martial_art'] ?? null);
         $paket = $this->resolvePaket((string) ($data['package'] ?? 'paket_1'));
-        $jadwal = $this->resolveJadwal((string) ($data['schedule'] ?? 'kamis'));
-        $biayaRegistrasi = Paket::where('kode', 'REGISTRASI')->first();
+        $jadwal = $this->resolveJadwal($data['schedule'] ?? 'belum_ditentukan', $paket);
+        $dbStatus = match ($data['status'] ?? 'menunggu_pembayaran') {
+            'aktif' => 'Aktif',
+            'draft' => 'Draft',
+            default => 'Menunggu Pembayaran',
+        };
 
-        return DB::transaction(function () use ($data, $program, $paket, $jadwal, $biayaRegistrasi) {
-            do {
-                $code = CodeGenerator::generate('GCS');
-            } while (Pendaftar::withTrashed()->where('no_registrasi', $code)->exists());
-
-            $dbStatus = match ($data['status'] ?? 'menunggu_pembayaran') {
-                'aktif' => 'Aktif',
-                'draft' => 'Draft',
-                default => 'Menunggu Pembayaran',
-            };
-
-            $pendaftar = Pendaftar::create([
-                'no_registrasi'     => $code,
-                'token'             => Str::random(32),
-                'tipe'              => 'reguler',
-                'nama_lengkap'      => trim($data['child_name']),
-                'jenis_kelamin'     => ($data['gender'] ?? '') === 'perempuan' ? 'Perempuan' : 'Laki-laki',
-                'tempat_lahir'      => trim((string) ($data['birth_place'] ?? '')) ?: 'Jakarta',
-                'tanggal_lahir'     => ! empty($data['birth_date']) ? $data['birth_date'] : '2017-01-01',
-                'jalan'             => trim((string) ($data['address'] ?? '')) ?: '-',
-                'nomor_rumah'       => '-',
-                'rt'                => '000',
-                'rw'                => '000',
-                'kelurahan'         => '-',
-                'kecamatan'         => '-',
-                'kota'              => 'Jakarta',
-                'provinsi'          => 'DKI Jakarta',
-                'kode_pos'          => '12345',
-                'riwayat_kesehatan' => $data['health_history'] ?? 'Tidak ada',
-                'nama_ortu'         => trim($data['parent_name']),
-                'whatsapp'          => preg_replace('/\D+/', '', $data['parent_whatsapp']),
-                'instagram'         => $data['parent_instagram'] ?? null,
-                'program_id'        => $program?->id,
-                'paket_id'          => $paket?->id,
-                'jadwal_id'         => $jadwal?->id,
-                'status'            => $dbStatus,
-                'catatan_admin'     => '[walk_in]',
-            ]);
-
-            if ($paket) {
-                $items = [];
-                if ($biayaRegistrasi) {
-                    $items[] = ['nama' => 'Biaya Registrasi Awal', 'jumlah' => $biayaRegistrasi->harga];
-                }
-                $items[] = ['nama' => 'Iuran Bulan Pertama — ' . $paket->nama, 'jumlah' => $paket->harga];
-                $subtotal = array_sum(array_column($items, 'jumlah'));
-
-                do {
-                    $noInvoice = CodeGenerator::generate('INV');
-                } while (Invoice::where('no_invoice', $noInvoice)->exists());
-
-                Invoice::create([
-                    'no_invoice'     => $noInvoice,
-                    'pendaftar_id'   => $pendaftar->id,
-                    'items'          => $items,
-                    'subtotal'       => $subtotal,
-                    'diskon'         => 0,
-                    'total'          => $subtotal,
-                    'status'         => $dbStatus === 'Aktif' ? 'Lunas' : 'Belum Dibayar',
-                    'diterbitkan_at' => now(),
-                ]);
-            }
-
-            return $pendaftar;
-        });
+        return Pendaftaran::daftar([
+            'tipe'              => 'reguler',
+            'nama_lengkap'      => trim($data['child_name']),
+            'jenis_kelamin'     => ($data['gender'] ?? '') === 'perempuan' ? 'Perempuan' : 'Laki-laki',
+            'tempat_lahir'      => trim((string) ($data['birth_place'] ?? '')) ?: 'Jakarta',
+            'tanggal_lahir'     => $data['birth_date'],
+            'jalan'             => trim((string) ($data['address'] ?? '')) ?: '-',
+            'nomor_rumah'       => '-',
+            'rt'                => '000',
+            'rw'                => '000',
+            'kelurahan'         => '-',
+            'kecamatan'         => '-',
+            'kota'              => 'Jakarta',
+            'provinsi'          => 'DKI Jakarta',
+            'kode_pos'          => '12345',
+            'riwayat_kesehatan' => $data['health_history'] ?? 'Tidak ada',
+            'nama_ortu'         => trim($data['parent_name']),
+            'whatsapp'          => preg_replace('/\D+/', '', $data['parent_whatsapp']),
+            'instagram'         => $data['parent_instagram'] ?? null,
+            'program_id'        => $program->id,
+            'paket_id'          => $paket?->id,
+            'jadwal_id'         => $jadwal?->id,
+            'status'            => $dbStatus,
+            'catatan_admin'     => '[walk_in]',
+        ]);
     }
 
-    private function resolvePaket(string $code): ?Paket
+    private function resolveProgram(?string $nama): Program
     {
-        $isPaket2 = str_contains(strtolower($code), '2');
-        return Paket::bulanan()
-            ->get()
-            ->first(fn (Paket $pk) => $isPaket2 ? str_contains($pk->kode . $pk->nama, '2') : str_contains($pk->kode . $pk->nama, '1'))
-            ?? Paket::bulanan()->first();
+        return Program::aktif()->urut()->when($nama !== null, fn ($q) => $q->where('nama', $nama))->first()
+            ?? throw ValidationException::withMessages(['martial_art' => 'Program tidak tersedia. Pilih program yang aktif.']);
     }
 
-    private function resolveJadwal(string $schedule): ?Jadwal
+    private function resolvePaket(string $code): Paket
     {
-        $all = Jadwal::aktif()->get();
-        if ($schedule === 'sabtu') {
-            return $all->first(fn (Jadwal $j) => str_contains(strtolower($j->hari), 'sabtu')) ?? $all->first();
+        $kode = $code === 'paket_2' ? 'PAKET2' : 'PAKET1';
+
+        return Paket::aktif()->bulanan()->where('kode', $kode)->first()
+            ?? throw ValidationException::withMessages(['package' => 'Paket tidak tersedia. Pilih paket aktif.']);
+    }
+
+    private function resolveJadwal(string $schedule, ?Paket $paket = null): ?Jadwal
+    {
+        if ($paket?->duaSesi() || $schedule === 'belum_ditentukan') {
+            return null;
         }
-        return $all->first(fn (Jadwal $j) => str_contains(strtolower($j->hari), 'kamis')) ?? $all->first();
+        if ($schedule === 'sabtu_kamis') {
+            throw ValidationException::withMessages(['schedule' => 'Pilih satu hari untuk paket satu sesi.']);
+        }
+
+        return Jadwal::aktif()->where('hari', ucfirst($schedule))->orderBy('id')->first()
+            ?? throw ValidationException::withMessages(['schedule' => 'Jadwal tidak tersedia. Pilih hari lain.']);
     }
 
     private function mapRegistration(Pendaftar $p): array
     {
-        $paketName = strtolower((string) ($p->paket?->kode . ' ' . $p->paket?->nama));
-        $package = str_contains($paketName, '2') ? 'paket_2' : 'paket_1';
+        $invoice = $p->invoiceTerbaru;
+        $package = $p->paket?->duaSesi() ? 'paket_2' : 'paket_1';
 
         $hari = strtolower((string) ($p->jadwal?->hari ?? ''));
         $schedule = $package === 'paket_2'
             ? 'sabtu_kamis'
-            : (str_contains($hari, 'sabtu') ? 'sabtu' : 'kamis');
+            : ($hari ?: 'belum_ditentukan');
 
         $status = ($p->trashed() || in_array($p->status, ['Ditolak', 'Arsip'], true))
             ? 'kedaluwarsa'
@@ -663,11 +676,22 @@ class AdminBridgeController extends Controller
         return [
             'id'                  => (string) $p->id,
             'registration_number' => $p->no_registrasi,
+            'package_code'        => $p->paket?->kode,
+            'last_invoice_id'     => $invoice?->id ?? 0,
+            'open_invoice'        => $invoice?->status === 'Belum Dibayar' ? [
+                'id' => $invoice->id,
+                'duration_months' => $invoice->durasi(),
+                'renewal' => $invoice->perpanjangan(),
+                'tuition' => $invoice->iuran(),
+                'registration_fee' => $invoice->subtotal - $invoice->iuran(),
+                'discount_amount' => $invoice->diskon,
+            ] : null,
+            'has_paid_registration' => $p->sudah_lunas ?? $p->invoice()->where('status', 'Lunas')->exists(),
             'child_name'          => $p->nama_lengkap,
             'gender'              => str_contains(strtolower($p->jenis_kelamin), 'perempuan') ? 'perempuan' : 'laki_laki',
             'age'                 => $p->umur ?: 8,
             'birth_place'         => $p->tempat_lahir ?: 'Jakarta',
-            'birth_date'          => $p->tanggal_lahir?->toDateString() ?? '2017-01-01',
+            'birth_date'          => $p->tanggal_lahir?->toDateString() ?? '',
             'address'             => $p->alamat_lengkap,
             'health_history'      => $p->riwayat_kesehatan ?: 'Tidak ada',
             'parent_name'         => $p->nama_ortu,
@@ -676,6 +700,7 @@ class AdminBridgeController extends Controller
             'parent_instagram'    => $p->instagram ?: '-',
             'package'             => $package,
             'schedule'            => $schedule,
+            'schedule_label'      => $p->ringkasan_sesi,
             'martial_art'         => $p->program?->nama ?? 'Pencak Silat',
             'source'              => str_contains((string) $p->catatan_admin, '[walk_in]') ? 'walk_in' : 'publik',
             'status'              => $status,
@@ -695,42 +720,68 @@ class AdminBridgeController extends Controller
                 default         => 'menunggu_konfirmasi',
             };
 
-        $start = ($p->created_at ?? now())->toDateString();
-        $end = ($p->created_at ?? now())->copy()->addDays(6)->toDateString();
+        $start = $p->trial_mulai ?? $p->created_at ?? now();
+        $end = $p->trial_selesai ?? $start->copy()->addDays(6);
         $scheduleNote = str_replace('[walk_in]', '', (string) $p->catatan_admin);
 
         return [
             'id'                 => (string) $p->id,
             'trial_code'         => $p->no_registrasi,
+            'schedule'           => strtolower($p->jadwal?->hari ?? 'belum_ditentukan'),
+            'schedule_label'     => $p->ringkasan_sesi,
             'child_name'         => $p->nama_lengkap,
             'parent_name'        => $p->nama_ortu,
             'parent_whatsapp'    => $p->whatsapp,
-            'confirmed_schedule' => trim($scheduleNote) ?: ($p->jadwal ? "{$p->jadwal->hari}, {$p->jadwal->rentang}" : ''),
+            'confirmed_schedule' => trim($scheduleNote),
             'total_meetings'     => 3,
             'completed_meetings' => $status === 'selesai' ? 3 : ($status === 'sedang_berjalan' ? 1 : 0),
             'status'             => $status,
-            'trial_period_start' => $start,
-            'trial_period_end'   => $end,
+            'trial_period_start' => $start->toDateString(),
+            'trial_period_end'   => $end->toDateString(),
             'martial_art'        => $p->program?->nama ?? 'Pencak Silat',
             'source'             => str_contains((string) $p->catatan_admin, '[walk_in]') ? 'walk_in' : 'publik',
             'created_at'         => $p->created_at?->toIso8601String() ?? now()->toIso8601String(),
         ];
     }
 
+    public function receiptLink(int $id)
+    {
+        $pay = Pembayaran::findOrFail($id);
+        abort_unless($pay->strukTersedia(), 404);
+
+        return response()->json([
+            'url' => URL::temporarySignedRoute('invoice.struk', now()->addDays(7), ['pembayaran' => $pay]),
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
     private function mapPayment(Pembayaran $pay): array
     {
         $status = match ($pay->status) {
             'Terkonfirmasi' => 'terkonfirmasi',
+            'Ditolak' => 'perlu_perbaikan',
             default         => 'menunggu_konfirmasi',
         };
 
         $logs = [];
-        if ($pay->bukti_url) {
+        $urutan = 1;
+        foreach ($pay->buktiTambahan as $bukti) {
             $logs[] = [
-                'id'         => "up-{$pay->id}",
-                'version'    => 'Foto #1',
+                'id'         => "up-{$bukti->id}",
+                'version'    => 'Foto #' . $urutan++,
+                'fileName'   => $bukti->nama_file ?: basename((string) $bukti->file),
+                'previewUrl' => $bukti->file_url,
+                'uploadedBy' => $bukti->diunggah_oleh ?: 'Admin',
+                'uploadedAt' => $bukti->created_at?->toIso8601String() ?? now()->toIso8601String(),
+                'note'       => $bukti->catatan ?: 'Foto bukti tambahan',
+            ];
+        }
+        $buktiUtama = $pay->bukti ? route('api.admin.payments.proof', $pay->id, false) : null;
+        if ($buktiUtama && ! $pay->buktiTambahan->contains('file', $pay->bukti)) {
+            $logs[] = [
+                'id'         => "utama-{$pay->id}",
+                'version'    => 'Foto #' . $urutan,
                 'fileName'   => $pay->nama_file_bukti ?: basename((string) $pay->bukti),
-                'previewUrl' => $pay->bukti_url,
+                'previewUrl' => $buktiUtama,
                 'uploadedBy' => 'Orang Tua / Wali',
                 'uploadedAt' => $pay->created_at?->toIso8601String() ?? now()->toIso8601String(),
                 'note'       => $pay->catatan ?: 'Diunggah oleh orang tua dari Website Publik',
@@ -746,16 +797,43 @@ class AdminBridgeController extends Controller
                 : 'registrasi_iuran_pertama',
             'method'          => $pay->metode === 'tunai' ? 'tunai' : 'transfer_manual',
             'amount'          => (int) $pay->jumlah,
+            'invoice_items'   => $pay->status !== 'Ditolak' && $pay->sesuaiInvoice() ? $pay->invoice->items : null,
             'payment_date'    => $pay->tanggal_bayar?->toDateString() ?? now()->toDateString(),
             'status'          => $status,
-            'proof_image_url' => $pay->bukti_url,
+            'proof_image_url' => $buktiUtama,
             'admin_note'      => $pay->catatan,
             'recorded_by'     => $pay->pengonfirmasi?->name ?? 'Orang Tua / Wali',
-            'duration_months' => 1,
-            'discount_amount' => 0,
+            'duration_months' => (int) ($pay->durasi_bulan ?: 1),
+            'discount_amount' => (int) $pay->diskon,
             'upload_logs'     => $logs,
             'reupload_count'  => count($logs) ?: 1,
             'created_at'      => $pay->created_at?->toIso8601String() ?? now()->toIso8601String(),
+        ];
+    }
+
+    private function mapPaket(Paket $pk): array
+    {
+        return [
+            'id'        => (string) $pk->id,
+            'kode'      => $pk->kode,
+            'nama'      => $pk->nama,
+            'frekuensi' => $pk->frekuensi,
+            'harga'     => (int) $pk->harga,
+            'tipe'      => $pk->tipe,
+            'aktif'     => (bool) $pk->is_active,
+        ];
+    }
+
+    private function mapSettings(PengaturanPembayaran $pengaturan): array
+    {
+        return [
+            'nama_bank'        => $pengaturan->nama_bank,
+            'no_rekening'      => $pengaturan->no_rekening,
+            'atas_nama'        => $pengaturan->atas_nama,
+            'biaya_registrasi' => (int) ($pengaturan->biaya_registrasi ?? 0),
+            'whatsapp_admin'   => $pengaturan->whatsapp_admin,
+            'transfer_aktif'   => (bool) $pengaturan->transfer_aktif,
+            'tunai_aktif'      => (bool) $pengaturan->tunai_aktif,
         ];
     }
 

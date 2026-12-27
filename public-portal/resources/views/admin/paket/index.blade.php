@@ -23,7 +23,7 @@
                     <td>@if ($p->is_active)<span class="badge-status success">Aktif</span>@else<span class="badge-status secondary">Nonaktif</span>@endif</td>
                     <td class="text-end text-nowrap">
                         <a href="{{ route('admin.paket.edit', $p) }}" class="btn btn-sm btn-outline-dark"><i class="bi bi-pencil"></i> Ubah</a>
-                        <form method="POST" action="{{ route('admin.paket.destroy', $p) }}" class="d-inline" onsubmit="return confirm('Hapus paket {{ $p->nama }}?')">@csrf @method('DELETE')<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
+                        <form method="POST" action="{{ route('admin.paket.destroy', $p) }}" class="d-inline" data-confirm="Hapus paket {{ $p->nama }}?" onsubmit="return confirm(this.dataset.confirm)">@csrf @method('DELETE')<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
                     </td>
                 </tr>
             @endforeach

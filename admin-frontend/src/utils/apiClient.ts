@@ -33,7 +33,7 @@ export class ApiHttpError extends Error {
   }
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiResponse(path: string, init: RequestInit): Promise<Response> {
   const token = getApiToken();
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
@@ -55,5 +55,24 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     }
     throw new ApiHttpError(res.status, msg);
   }
-  return (await res.json()) as T;
+  return res;
+}
+
+export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await apiResponse(path, init)).json();
+}
+
+export async function fetchPaymentProof(path: string, signal?: AbortSignal): Promise<Blob> {
+  if (!/^\/api\/admin\/payments\/\d+\/proof(?:\/\d+)?$/.test(path)) {
+    throw new Error('Alamat bukti tidak tersedia. Muat ulang data pembayaran.');
+  }
+  const token = getApiToken();
+  if (!token) throw new ApiHttpError(401, 'Silakan masuk untuk membuka bukti.');
+  const response = await apiResponse(path, { signal, cache: 'no-store', redirect: 'error' });
+  const file = await response.blob();
+  if (token !== getApiToken()) throw new ApiHttpError(401, 'Sesi admin sudah berubah.');
+  if (!['image/jpeg', 'image/png', 'application/pdf'].includes(file.type) || !file.size) {
+    throw new Error('Format bukti tidak didukung.');
+  }
+  return file;
 }

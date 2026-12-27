@@ -103,3 +103,20 @@ div.dt-container div.dt-search input, div.dt-container div.dt-length select { bo
 .login-card .logo { width: 78px; height: 78px; border-radius: 20px; overflow: hidden; margin: 0 auto 1rem; border: 3px solid #000; }
 .login-card .logo img { width: 100%; height: 100%; object-fit: cover; }
 @media print { .a-side, .a-top, .no-print { display: none !important; } .a-main { margin: 0; } }
+
+/* Auto-resize & cegah auto-zoom iOS saat mengetik di input (< 16px) */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-x: hidden; }
+body.admin-body { overflow-x: hidden; }
+@media (max-width: 767.98px), (hover: none) and (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+    select,
+    textarea,
+    .form-control,
+    .form-select,
+    .filter-bar .form-control,
+    .filter-bar .form-select,
+    div.dt-container div.dt-search input,
+    div.dt-container div.dt-length select {
+        font-size: 16px !important;
+    }
+}

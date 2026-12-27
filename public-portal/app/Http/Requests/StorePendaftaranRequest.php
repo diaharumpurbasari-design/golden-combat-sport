@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Helpers\Gcs;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -15,7 +16,7 @@ class StorePendaftaranRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         $this->merge([
-            'whatsapp'  => preg_replace('/\D+/', '', (string) $this->input('whatsapp')),
+            'whatsapp'  => Gcs::nomorWa((string) $this->input('whatsapp')),
             'instagram' => ltrim(trim((string) $this->input('instagram')), '@') ?: null,
         ]);
     }

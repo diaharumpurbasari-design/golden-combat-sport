@@ -20,7 +20,7 @@
             </select>
             @error('role')<div class="invalid-feedback">{{ $message }}</div>@enderror
         </div>
-        <div class="col-md-6"><x-form-input name="password" type="password" :label="$edit ? 'Password Baru' : 'Password'" :required="! $edit" :hint="$edit ? 'Kosongkan jika tidak diganti.' : 'Minimal 6 karakter.'" autocomplete="new-password" /></div>
+        <div class="col-md-6"><x-form-input name="password" type="password" :label="$edit ? 'Password Baru' : 'Password'" :required="! $edit" :hint="$edit ? 'Kosongkan jika tidak diganti.' : 'Minimal 8 karakter.'" autocomplete="new-password" /></div>
         <div class="col-md-6"><x-form-input name="password_confirmation" type="password" label="Konfirmasi Password" autocomplete="new-password" /></div>
     </div>
     @if (! ($edit && $user->id === auth()->id()))

@@ -38,7 +38,7 @@
                     <td>@if ($b->bukti_url)<a href="{{ $b->bukti_url }}" target="_blank"><i class="bi bi-paperclip"></i> Lihat</a>@else <span class="text-muted">—</span>@endif</td>
                     <td class="text-end text-nowrap">
                         @if ($b->status === 'Menunggu Konfirmasi')
-                            <form method="POST" action="{{ route('admin.pembayaran.konfirmasi', $b) }}" class="d-inline" onsubmit="return confirm('Terima pembayaran {{ $b->no_pembayaran }}?')">@csrf @method('PATCH')<button class="btn btn-sm btn-primary">Terima</button></form>
+                            <form method="POST" action="{{ route('admin.pembayaran.konfirmasi', $b) }}" class="d-inline" data-confirm="Terima pembayaran {{ $b->no_pembayaran }}?" onsubmit="return confirm(this.dataset.confirm)">@csrf @method('PATCH')<button class="btn btn-sm btn-primary">Terima</button></form>
                             <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal" data-bs-target="#tolak{{ $b->id }}">Tolak</button>
                         @endif
                         @if ($b->pendaftar && ! $b->pendaftar->trashed())<a href="{{ route('admin.pendaftar.show', $b->pendaftar_id) }}" class="btn btn-sm btn-outline-dark">Detail</a>@endif

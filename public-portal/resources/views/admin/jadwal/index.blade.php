@@ -11,7 +11,7 @@
 <div class="a-card p-0 overflow-hidden">
     <div class="table-responsive">
         <table class="table a-table datatable">
-            <thead><tr><th>Hari</th><th>Jam</th><th>Nama Sesi</th><th>Kelompok Usia</th><th>Lokasi</th><th>Status</th><th class="no-sort text-end">Aksi</th></tr></thead>
+            <thead><tr><th>Hari</th><th>Jam</th><th>Nama Sesi</th><th>Kelompok Usia</th><th>Lokasi</th><th>Terisi / Kuota</th><th>Status</th><th class="no-sort text-end">Aksi</th></tr></thead>
             <tbody>
             @foreach ($jadwalList as $j)
                 <tr>
@@ -20,6 +20,7 @@
                     <td>{{ $j->label }}</td>
                     <td>{{ $j->kelompok_usia ?: '—' }}</td>
                     <td class="small">{{ $j->lokasi ?: '—' }}</td>
+                    <td>{{ $j->reservasi_count }} / {{ $j->kuota ?? 'Tanpa batas' }}</td>
                     <td>@if ($j->is_active)<span class="badge-status success">Aktif</span>@else<span class="badge-status secondary">Nonaktif</span>@endif</td>
                     <td class="text-end text-nowrap">
                         <a href="{{ route('admin.jadwal.edit', $j) }}" class="btn btn-sm btn-outline-dark"><i class="bi bi-pencil"></i> Ubah</a>

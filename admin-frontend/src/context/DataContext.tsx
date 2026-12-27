@@ -1,14 +1,29 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { mockFreeTrials, mockPayments, mockRegistrations } from '../data/mockData';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ActivityLog, FreeTrial, Payment, PaymentStatus, StudentRegistration } from '../types';
 import { apiRequest, getApiToken } from '../utils/apiClient';
 
 export interface ExtendedRegistration extends StudentRegistration {
+  has_paid_registration?: boolean;
+  package_code?: string;
+  last_invoice_id?: number;
+  open_invoice?: {
+    id: number;
+    duration_months: number;
+    renewal: boolean;
+    tuition: number;
+    registration_fee: number;
+    discount_amount: number;
+  } | null;
+  schedule_label?: string;
   martial_art?: string;
   source?: 'publik' | 'walk_in';
 }
 
 export interface ExtendedFreeTrial extends FreeTrial {
+  schedule_label?: string;
+  birth_date?: string;
+  gender?: 'Laki-laki' | 'Perempuan';
+  schedule?: 'kamis' | 'sabtu' | 'belum_ditentukan';
   trial_period_start?: string;
   trial_period_end?: string;
   martial_art?: string;
@@ -37,12 +52,35 @@ export interface ProofLogEntry {
 }
 
 export interface ExtendedPayment extends Payment {
+  invoice_id?: number;
+  last_invoice_id?: number;
+  invoice_items?: { nama: string; jumlah: number }[] | null;
   duration_months?: number;
   discount_amount?: number;
   discount_reason?: string;
   upload_logs?: ProofLogEntry[];
   reupload_count?: number;
-  reupload_deadline?: string;
+}
+
+export interface PaymentSettings {
+  biaya_registrasi: number;
+  nama_bank: string | null;
+  no_rekening: string | null;
+  atas_nama: string | null;
+  whatsapp_admin: string | null;
+  transfer_aktif: boolean;
+  tunai_aktif: boolean;
+  instruksi_tunai?: string | null;
+}
+
+export interface MasterPackage {
+  id: string;
+  kode: string;
+  nama: string;
+  frekuensi: string | null;
+  harga: number;
+  tipe: string;
+  aktif: boolean;
 }
 
 interface DataContextValue {
@@ -50,25 +88,37 @@ interface DataContextValue {
   freeTrials: ExtendedFreeTrial[];
   payments: ExtendedPayment[];
   paymentChannels: PaymentChannelMaster[];
+  settings: PaymentSettings;
+  packages: MasterPackage[];
+  packagePrice: (pkg: 'paket_1' | 'paket_2' | string) => number;
+  saveSettings: (patch: Partial<PaymentSettings>) => Promise<void>;
+  savePackage: (id: string, patch: Partial<MasterPackage>) => Promise<void>;
+  addPackage: (input: { nama: string; frekuensi?: string; harga: number }) => Promise<void>;
+  deletePackage: (id: string) => Promise<void>;
+  uploadPaymentProof: (paymentId: string, file: File, catatan?: string) => Promise<boolean>;
   branches: string[];
   syncMode: 'live' | 'offline';
   isSyncing: boolean;
   lastSyncedAt: string | null;
   refreshData: () => Promise<void>;
-  addRegistration: (reg: Omit<ExtendedRegistration, 'id' | 'registration_number' | 'created_at' | 'updated_at'>) => ExtendedRegistration;
-  importRegistrations: (rows: Omit<ExtendedRegistration, 'id' | 'registration_number' | 'created_at' | 'updated_at'>[]) => void;
-  updateRegistration: (id: string, patch: Partial<ExtendedRegistration>) => void;
+  addRegistration: (reg: Omit<ExtendedRegistration, 'id' | 'registration_number' | 'created_at' | 'updated_at'>) => Promise<ExtendedRegistration>;
+  importRegistrations: (rows: Omit<ExtendedRegistration, 'id' | 'registration_number' | 'created_at' | 'updated_at'>[]) => Promise<void>;
+  updateRegistration: (id: string, patch: Partial<ExtendedRegistration>) => Promise<void>;
   deleteDraftRegistration: (id: string) => void;
-  addFreeTrial: (trial: Omit<ExtendedFreeTrial, 'id' | 'trial_code' | 'created_at'>) => ExtendedFreeTrial;
-  updateFreeTrial: (id: string, patch: Partial<ExtendedFreeTrial>) => void;
+  addFreeTrial: (trial: Omit<ExtendedFreeTrial, 'id' | 'trial_code' | 'created_at'>) => Promise<ExtendedFreeTrial>;
+  updateFreeTrial: (id: string, patch: Partial<ExtendedFreeTrial>) => Promise<void>;
   addPayment: (payment: Omit<ExtendedPayment, 'id' | 'payment_number' | 'created_at'>) => ExtendedPayment;
-  approvePayment: (paymentId: string, adminName: string) => void;
-  requestReuploadPayment: (paymentId: string, reason: string) => void;
+  createPayment: (
+    payment: Omit<ExtendedPayment, 'id' | 'payment_number' | 'created_at'>,
+    proofFiles?: { file: File; note?: string }[]
+  ) => Promise<ExtendedPayment>;
+  approvePayment: (paymentId: string, adminName: string) => Promise<void>;
+  requestReuploadPayment: (paymentId: string, reason: string) => Promise<void>;
   appendPaymentProof: (paymentId: string, entry: Omit<ProofLogEntry, 'id' | 'version'>) => ProofLogEntry | undefined;
-  updatePaymentNote: (paymentId: string, note: string) => void;
+  updatePaymentNote: (paymentId: string, note: string) => Promise<void>;
   addPaymentChannel: (channel: Omit<PaymentChannelMaster, 'id'>) => void;
-  updatePaymentChannel: (channel: PaymentChannelMaster) => void;
-  togglePaymentChannel: (id: string) => void;
+  updatePaymentChannel: (channel: PaymentChannelMaster) => Promise<void>;
+  togglePaymentChannel: (id: string) => Promise<void>;
   deletePaymentChannel: (id: string) => void;
   addBranch: (name: string) => void;
   removeBranch: (name: string) => void;
@@ -81,42 +131,22 @@ const TRIAL_KEY = 'gcs_trials_v2';
 const PAY_KEY = 'gcs_payments_v2';
 const CH_KEY = 'gcs_channels_v2';
 const BRANCH_KEY = 'gcs_branches_v2';
+const SET_KEY = 'gcs_settings_v2';
+const PKG_KEY = 'gcs_packages_v2';
 
-const SAMPLE_RECEIPT_SVG =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="280" viewBox="0 0 420 280"><rect width="420" height="280" fill="#fafafa" stroke="#e4e4e7"/><text x="210" y="45" font-family="monospace" font-size="16" font-weight="bold" text-anchor="middle" fill="#09090b">BUKTI PEMBAYARAN</text><line x1="40" y1="65" x2="380" y2="65" stroke="#d4d4d8" stroke-dasharray="4 4"/><text x="40" y="95" font-family="monospace" font-size="12" fill="#52525b">Penerima : Golden Combat Sport</text><text x="40" y="120" font-family="monospace" font-size="12" fill="#52525b">Bank/Metode : Transfer / Tunai</text><text x="40" y="145" font-family="monospace" font-size="12" fill="#52525b">Nominal : Terlampir sesuai tagihan</text><text x="40" y="170" font-family="monospace" font-size="12" fill="#52525b">Status : Dokumen Terunggah</text><line x1="40" y1="195" x2="380" y2="195" stroke="#d4d4d8" stroke-dasharray="4 4"/><text x="210" y="230" font-family="monospace" font-size="11" text-anchor="middle" fill="#71717a">Pratinjau Dokumen Bukti Pembayaran</text></svg>`
-  );
+const DEFAULT_SETTINGS: PaymentSettings = {
+  biaya_registrasi: 0,
+  nama_bank: null,
+  no_rekening: null,
+  atas_nama: null,
+  whatsapp_admin: null,
+  transfer_aktif: true,
+  tunai_aktif: true,
+};
 
-const INITIAL_CHANNELS: PaymentChannelMaster[] = [
-  {
-    id: 'ch-1',
-    kategori: 'Tunai',
-    nama: 'Tunai',
-    nomor: '—',
-    atasNama: 'Admin Golden Combat Sport',
-    instruksi: 'Bayar langsung ke admin dan wajib unggah foto struk atau kwitansi.',
-    aktif: true,
-  },
-  {
-    id: 'ch-2',
-    kategori: 'Transfer Bank',
-    nama: 'Transfer Bank BCA',
-    nomor: '88081234567890',
-    atasNama: 'Golden Combat Sport',
-    instruksi: 'Transfer sesuai nominal tagihan lalu unggah foto bukti transfer.',
-    aktif: true,
-  },
-  {
-    id: 'ch-3',
-    kategori: 'Payment Gateway',
-    nama: 'QRIS / Virtual Account',
-    nomor: 'Belum diisi',
-    atasNama: 'Golden Combat Sport',
-    instruksi: 'Klik Atur untuk mengisi Merchant ID atau nomor Virtual Account.',
-    aktif: false,
-  },
-];
+const DEFAULT_PACKAGES: MasterPackage[] = [];
+
+const INITIAL_CHANNELS: PaymentChannelMaster[] = [];
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -128,53 +158,24 @@ function loadJson<T>(key: string, fallback: T): T {
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const [registrations, setRegistrations] = useState<ExtendedRegistration[]>(() =>
-    loadJson(
-      REG_KEY,
-      mockRegistrations.map((r) => ({ ...r, martial_art: 'Pencak Silat', source: 'publik' as const }))
-    )
+    loadJson(REG_KEY, [])
   );
 
   const [freeTrials, setFreeTrials] = useState<ExtendedFreeTrial[]>(() =>
-    loadJson(
-      TRIAL_KEY,
-      mockFreeTrials.map((t) => ({
-        ...t,
-        martial_art: 'Pencak Silat',
-        trial_period_start: '2026-12-01',
-        trial_period_end: '2026-12-07',
-        source: 'publik' as const,
-      }))
-    )
+    loadJson(TRIAL_KEY, [])
   );
 
   const [payments, setPayments] = useState<ExtendedPayment[]>(() =>
-    loadJson(
-      PAY_KEY,
-      mockPayments.map((p) => ({
-        ...p,
-        duration_months: 1,
-        discount_amount: 0,
-        reupload_count: 1,
-        upload_logs: [
-          {
-            id: `up-${p.id}-1`,
-            version: 'Foto #1',
-            fileName: p.method === 'tunai' ? 'kwitansi-tunai.jpg' : 'bukti-transfer-bca.jpg',
-            previewUrl: SAMPLE_RECEIPT_SVG,
-            uploadedBy: p.method === 'tunai' ? p.recorded_by : 'Orang Tua / Wali',
-            uploadedAt: p.created_at,
-            note: 'Foto bukti pembayaran tersimpan',
-          },
-        ],
-      }))
-    )
+    loadJson(PAY_KEY, [])
   );
 
   const [paymentChannels, setPaymentChannels] = useState<PaymentChannelMaster[]>(() =>
     loadJson(CH_KEY, INITIAL_CHANNELS)
   );
 
-  const [branches, setBranches] = useState<string[]>(() => loadJson(BRANCH_KEY, ['Pencak Silat']));
+  const [branches, setBranches] = useState<string[]>(() => loadJson(BRANCH_KEY, []));
+  const [settings, setSettings] = useState<PaymentSettings>(() => loadJson(SET_KEY, DEFAULT_SETTINGS));
+  const [packages, setPackages] = useState<MasterPackage[]>(() => loadJson(PKG_KEY, DEFAULT_PACKAGES));
   const [syncMode, setSyncMode] = useState<'live' | 'offline'>(() => (getApiToken() ? 'live' : 'offline'));
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -184,20 +185,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
     freeTrials: ExtendedFreeTrial[];
     payments: ExtendedPayment[];
     paymentChannels: PaymentChannelMaster[];
+    packages?: MasterPackage[];
+    settings?: PaymentSettings;
     branches: string[];
     activityLogs: ActivityLog[];
     users: unknown[];
   }
 
+  const refreshId = useRef(0);
   const refreshData = useCallback(async () => {
+    const requestId = ++refreshId.current;
     const token = getApiToken();
     if (!token) {
+      setIsSyncing(false);
       setSyncMode('offline');
       return;
     }
     setIsSyncing(true);
     try {
       const payload = await apiRequest<BootstrapPayload>('/api/admin/bootstrap');
+      if (requestId !== refreshId.current || token !== getApiToken()) return;
       setRegistrations(payload.registrations);
       localStorage.setItem(REG_KEY, JSON.stringify(payload.registrations));
       setFreeTrials(payload.freeTrials);
@@ -208,7 +215,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setPaymentChannels(payload.paymentChannels);
         localStorage.setItem(CH_KEY, JSON.stringify(payload.paymentChannels));
       }
-      if (payload.branches?.length) {
+      if (payload.settings) {
+        setSettings(payload.settings);
+        localStorage.setItem(SET_KEY, JSON.stringify(payload.settings));
+      }
+      if (payload.packages?.length) {
+        setPackages(payload.packages);
+        localStorage.setItem(PKG_KEY, JSON.stringify(payload.packages));
+      }
+      if (Array.isArray(payload.branches)) {
         setBranches(payload.branches);
         localStorage.setItem(BRANCH_KEY, JSON.stringify(payload.branches));
       }
@@ -220,9 +235,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setSyncMode('live');
       setLastSyncedAt(new Date().toISOString());
     } catch {
-      setSyncMode('offline');
+      if (requestId === refreshId.current) setSyncMode('offline');
     } finally {
-      setIsSyncing(false);
+      if (requestId === refreshId.current) setIsSyncing(false);
     }
   }, []);
 
@@ -255,7 +270,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return `${prefix}-${yy}-${body}-${checkDigit}`;
   };
 
-  const addRegistration: DataContextValue['addRegistration'] = (input) => {
+  const addRegistration: DataContextValue['addRegistration'] = async (input) => {
+    if (getApiToken()) {
+      const saved = await apiRequest<ExtendedRegistration>('/api/admin/registrations', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      await refreshData();
+      return saved;
+    }
     const now = new Date().toISOString();
     const created: ExtendedRegistration = {
       ...input,
@@ -269,18 +292,18 @@ export function DataProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(REG_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken()) {
-      void apiRequest('/api/admin/registrations', {
-        method: 'POST',
-        body: JSON.stringify(input),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
     return created;
   };
 
-  const importRegistrations: DataContextValue['importRegistrations'] = (rows) => {
+  const importRegistrations: DataContextValue['importRegistrations'] = async (rows) => {
+    if (getApiToken()) {
+      await apiRequest('/api/admin/registrations/import', {
+        method: 'POST',
+        body: JSON.stringify({ rows }),
+      });
+      await refreshData();
+      return;
+    }
     const now = new Date().toISOString();
     const createdList: ExtendedRegistration[] = rows.map((row, idx) => ({
       ...row,
@@ -294,17 +317,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(REG_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken()) {
-      void apiRequest('/api/admin/registrations/import', {
-        method: 'POST',
-        body: JSON.stringify({ rows }),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
   };
 
-  const updateRegistration: DataContextValue['updateRegistration'] = (id, patch) => {
+  const updateRegistration: DataContextValue['updateRegistration'] = async (id, patch) => {
+    if (getApiToken()) {
+      await apiRequest(`/api/admin/registrations/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      await refreshData();
+      return;
+    }
     setRegistrations((prev) => {
       const next = prev.map((r) =>
         r.id === id ? { ...r, ...patch, updated_at: new Date().toISOString() } : r
@@ -312,14 +335,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(REG_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken() && /^\d+$/.test(id)) {
-      void apiRequest(`/api/admin/registrations/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(patch),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
   };
 
   const deleteDraftRegistration: DataContextValue['deleteDraftRegistration'] = (id) => {
@@ -330,7 +345,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const addFreeTrial: DataContextValue['addFreeTrial'] = (input) => {
+  const addFreeTrial: DataContextValue['addFreeTrial'] = async (input) => {
+    if (getApiToken()) {
+      const saved = await apiRequest<ExtendedFreeTrial>('/api/admin/free-trials', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      await refreshData();
+      return saved;
+    }
     const now = new Date().toISOString();
     const created: ExtendedFreeTrial = {
       ...input,
@@ -343,31 +366,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(TRIAL_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken()) {
-      void apiRequest('/api/admin/free-trials', {
-        method: 'POST',
-        body: JSON.stringify(input),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
     return created;
   };
 
-  const updateFreeTrial: DataContextValue['updateFreeTrial'] = (id, patch) => {
+  const updateFreeTrial: DataContextValue['updateFreeTrial'] = async (id, patch) => {
+    if (getApiToken()) {
+      await apiRequest(`/api/admin/free-trials/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      });
+      await refreshData();
+      return;
+    }
     setFreeTrials((prev) => {
       const next = prev.map((t) => (t.id === id ? { ...t, ...patch } : t));
       localStorage.setItem(TRIAL_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken() && /^\d+$/.test(id)) {
-      void apiRequest(`/api/admin/free-trials/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(patch),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
   };
 
   const addPayment: DataContextValue['addPayment'] = (input) => {
@@ -384,25 +399,56 @@ export function DataProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(PAY_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken() && /^\d+$/.test(input.registration_id)) {
-      void apiRequest('/api/admin/payments', {
-        method: 'POST',
-        body: JSON.stringify({
-          registration_id: Number(input.registration_id),
-          payment_type: input.payment_type,
-          method: input.method,
-          amount: input.amount,
-          payment_date: input.payment_date,
-          admin_note: input.admin_note,
-        }),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
+
     return created;
   };
 
-  const approvePayment: DataContextValue['approvePayment'] = (paymentId, adminName) => {
+  const createPayment: DataContextValue['createPayment'] = async (input, proofFiles = []) => {
+    const token = getApiToken();
+    if (token) {
+      if (!/^\d+$/.test(input.registration_id)) throw new Error('Data siswa belum tersimpan di server.');
+      const form = new FormData();
+      const fields = {
+        registration_id: input.registration_id,
+        invoice_id: input.invoice_id,
+        last_invoice_id: input.last_invoice_id,
+        payment_type: input.payment_type,
+        method: input.method,
+        amount: input.amount,
+        payment_date: input.payment_date,
+        admin_note: input.admin_note,
+        duration_months: input.duration_months ?? 1,
+        discount_amount: input.discount_amount ?? 0,
+        discount_reason: input.discount_reason,
+      };
+      for (const [key, value] of Object.entries(fields)) {
+        if (value != null) form.append(key, String(value));
+      }
+      proofFiles.forEach((item, i) => {
+        form.append(`lampiran[${i}][file]`, item.file);
+        if (item.note) form.append(`lampiran[${i}][catatan]`, item.note);
+      });
+      const saved = await apiRequest<ExtendedPayment>('/api/admin/payments', { method: 'POST', body: form });
+      await refreshData();
+      return {
+        ...saved,
+        duration_months: saved.duration_months ?? input.duration_months ?? 1,
+        discount_amount: saved.discount_amount ?? input.discount_amount ?? 0,
+        discount_reason: saved.discount_reason ?? input.discount_reason,
+      };
+    }
+
+    return addPayment(input);
+  };
+
+  const approvePayment: DataContextValue['approvePayment'] = async (paymentId, adminName) => {
+    if (getApiToken()) {
+      await apiRequest(`/api/admin/payments/${paymentId}/approve`, {
+        method: 'POST',
+      });
+      await refreshData();
+      return;
+    }
     const target = payments.find((p) => p.id === paymentId);
     setPayments((prev) => {
       const next = prev.map((p) =>
@@ -422,40 +468,31 @@ export function DataProvider({ children }: { children: ReactNode }) {
         return next;
       });
     }
-    if (getApiToken() && /^\d+$/.test(paymentId)) {
-      void apiRequest(`/api/admin/payments/${paymentId}/approve`, {
-        method: 'POST',
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
   };
 
-  const requestReuploadPayment: DataContextValue['requestReuploadPayment'] = (paymentId, reason) => {
-    const deadline = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+  const requestReuploadPayment: DataContextValue['requestReuploadPayment'] = async (paymentId, reason) => {
+    if (getApiToken()) {
+      await apiRequest(`/api/admin/payments/${paymentId}/reupload`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      await refreshData();
+      return;
+    }
     setPayments((prev) => {
       const next = prev.map((p) =>
         p.id === paymentId
           ? {
               ...p,
-              status: 'menunggu_konfirmasi' as PaymentStatus,
+              status: 'perlu_perbaikan' as PaymentStatus,
               admin_note: `Minta unggah ulang: ${reason}`,
               reupload_count: (p.reupload_count ?? 1) + 1,
-              reupload_deadline: deadline,
             }
           : p
       );
       localStorage.setItem(PAY_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken() && /^\d+$/.test(paymentId)) {
-      void apiRequest(`/api/admin/payments/${paymentId}/reupload`, {
-        method: 'POST',
-        body: JSON.stringify({ reason }),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
   };
 
   const appendPaymentProof: DataContextValue['appendPaymentProof'] = (paymentId, entry) => {
@@ -482,22 +519,20 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return created;
   };
 
-  const updatePaymentNote: DataContextValue['updatePaymentNote'] = (paymentId, note) => {
+  const updatePaymentNote: DataContextValue['updatePaymentNote'] = async (paymentId, note) => {
+    if (getApiToken()) {
+      await apiRequest(`/api/admin/payments/${paymentId}/note`, {
+        method: 'PUT',
+        body: JSON.stringify({ note }),
+      });
+      await refreshData();
+      return;
+    }
     setPayments((prev) => {
-      const next = prev.map((p) =>
-        p.id === paymentId ? { ...p, admin_note: note } : p
-      );
+      const next = prev.map((p) => p.id === paymentId ? { ...p, admin_note: note } : p);
       localStorage.setItem(PAY_KEY, JSON.stringify(next));
       return next;
     });
-    if (getApiToken() && /^\d+$/.test(paymentId)) {
-      void apiRequest(`/api/admin/payments/${paymentId}/note`, {
-        method: 'PUT',
-        body: JSON.stringify({ note }),
-      })
-        .then(() => refreshData())
-        .catch(() => {});
-    }
   };
 
   const addPaymentChannel: DataContextValue['addPaymentChannel'] = (ch) => {
@@ -509,7 +544,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const updatePaymentChannel: DataContextValue['updatePaymentChannel'] = (updated) => {
+  const updatePaymentChannel: DataContextValue['updatePaymentChannel'] = async (updated) => {
+    if (getApiToken()) {
+      if (updated.id === 'ch-tunai') {
+        await saveSettings({ instruksi_tunai: updated.instruksi.trim() || null });
+      } else if (updated.id === 'ch-transfer') {
+        await saveSettings({
+          nama_bank: updated.nama.trim(),
+          no_rekening: updated.nomor.trim() || null,
+          atas_nama: updated.atasNama.trim() || null,
+        });
+      } else {
+        throw new Error('Metode belum tersedia di server.');
+      }
+      return;
+    }
     setPaymentChannels((prev) => {
       const next = prev.map((c) => (c.id === updated.id ? updated : c));
       localStorage.setItem(CH_KEY, JSON.stringify(next));
@@ -517,7 +566,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const togglePaymentChannel: DataContextValue['togglePaymentChannel'] = (id) => {
+  const togglePaymentChannel: DataContextValue['togglePaymentChannel'] = async (id) => {
+    if (getApiToken()) {
+      const channel = paymentChannels.find((item) => item.id === id);
+      if (!channel || (id !== 'ch-tunai' && id !== 'ch-transfer')) throw new Error('Metode belum tersedia di server.');
+      await saveSettings(id === 'ch-tunai' ? { tunai_aktif: !channel.aktif } : { transfer_aktif: !channel.aktif });
+      return;
+    }
     setPaymentChannels((prev) => {
       const next = prev.map((c) => (c.id === id ? { ...c, aktif: !c.aktif } : c));
       localStorage.setItem(CH_KEY, JSON.stringify(next));
@@ -551,6 +606,91 @@ export function DataProvider({ children }: { children: ReactNode }) {
     });
   };
 
+  const packagePrice: DataContextValue['packagePrice'] = (pkg) => {
+    const key = String(pkg).toLowerCase();
+    const code = key.replace(/^paket_/, 'paket');
+    const found = packages.find((p) => p.kode.toLowerCase() === code)
+      ?? packages.find((p) => p.id === key || p.nama.toLowerCase() === key);
+    return found?.harga ?? 0;
+  };
+
+  const saveSettings: DataContextValue['saveSettings'] = async (patch) => {
+    const online = Boolean(getApiToken());
+    const saved = online ? await apiRequest<PaymentSettings>('/api/admin/settings', {
+      method: 'PUT', body: JSON.stringify(patch),
+    }) : { ...settings, ...patch };
+    setSettings(saved);
+    localStorage.setItem(SET_KEY, JSON.stringify(saved));
+    if (online) await refreshData();
+  };
+
+  const savePackage: DataContextValue['savePackage'] = async (id, patch) => {
+    const online = Boolean(getApiToken());
+    if (online && !/^\d+$/.test(id)) throw new Error('Paket belum tersimpan di server.');
+    const saved = online ? await apiRequest<MasterPackage>(`/api/admin/paket/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ nama: patch.nama, frekuensi: patch.frekuensi, harga: patch.harga, is_active: patch.aktif }),
+    }) : null;
+    setPackages((prev) => {
+      const next = prev.map((p) => p.id === id ? saved ?? { ...p, ...patch } : p);
+      localStorage.setItem(PKG_KEY, JSON.stringify(next));
+      return next;
+    });
+    if (online) await refreshData();
+  };
+
+  const addPackage: DataContextValue['addPackage'] = async (input) => {
+    if (!getApiToken()) {
+      const created: MasterPackage = {
+        id: `pkg-${Date.now()}`,
+        kode: `PAKET${packages.filter((p) => p.tipe === 'bulanan').length + 1}`,
+        nama: input.nama,
+        frekuensi: input.frekuensi ?? null,
+        harga: input.harga,
+        tipe: 'bulanan',
+        aktif: true,
+      };
+      setPackages((prev) => {
+        const next = [...prev, created];
+        localStorage.setItem(PKG_KEY, JSON.stringify(next));
+        return next;
+      });
+      return;
+    }
+    const saved = await apiRequest<MasterPackage>('/api/admin/paket', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    setPackages((prev) => {
+      const next = [...prev, saved];
+      localStorage.setItem(PKG_KEY, JSON.stringify(next));
+      return next;
+    });
+    await refreshData();
+  };
+
+  const deletePackage: DataContextValue['deletePackage'] = async (id) => {
+    if (getApiToken()) {
+      await apiRequest(`/api/admin/paket/${id}`, { method: 'DELETE' });
+    }
+    setPackages((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      localStorage.setItem(PKG_KEY, JSON.stringify(next));
+      return next;
+    });
+    if (getApiToken()) await refreshData();
+  };
+
+  const uploadPaymentProof: DataContextValue['uploadPaymentProof'] = async (paymentId, file, catatan) => {
+    if (!getApiToken()) return false;
+    const form = new FormData();
+    form.append('bukti', file);
+    if (catatan) form.append('catatan', catatan);
+    await apiRequest<ExtendedPayment>(`/api/admin/payments/${paymentId}/proof`, { method: 'POST', body: form });
+    await refreshData();
+    return true;
+  };
+
   return (
     <DataContext.Provider
       value={{
@@ -558,6 +698,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
         freeTrials,
         payments,
         paymentChannels,
+        settings,
+        packages,
+        packagePrice,
+        saveSettings,
+        savePackage,
+        addPackage,
+        deletePackage,
+        uploadPaymentProof,
         branches,
         syncMode,
         isSyncing,
@@ -570,6 +718,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         addFreeTrial,
         updateFreeTrial,
         addPayment,
+        createPayment,
         approvePayment,
         requestReuploadPayment,
         appendPaymentProof,

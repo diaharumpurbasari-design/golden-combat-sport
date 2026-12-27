@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { OutlinedButton, PrimaryButton } from './Buttons';
+import { useToday } from '../hooks/useToday';
 import { exportToCsv } from '../utils/formatters';
 
 export interface ExportRecord {
@@ -41,6 +42,7 @@ export default function ExportStatementModal({
   headers,
   records,
 }: ExportStatementModalProps) {
+  const today = useToday();
   const [view, setView] = useState<'monthly' | 'custom'>('monthly');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -349,7 +351,7 @@ export default function ExportStatementModal({
             <div className="flex justify-between">
               <span className="text-zinc-500">Dicetak pada / Issued on</span>
               <span className="font-semibold text-zinc-950">
-                {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                {new Date(today).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric' })}
               </span>
             </div>
             <div className="flex justify-between border-t border-zinc-200 pt-1 mt-1">

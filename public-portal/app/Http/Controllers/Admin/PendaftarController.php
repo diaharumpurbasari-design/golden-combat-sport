@@ -4,10 +4,11 @@ namespace App\Http\Controllers\Admin;
 
 use App\Helpers\Gcs;
 use App\Http\Controllers\Controller;
-use App\Models\LogAktivitas;
+use App\Models\Jadwal;
 use App\Models\Paket;
 use App\Models\Pendaftar;
 use App\Models\Program;
+use App\Services\Pendaftaran;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -40,7 +41,7 @@ class PendaftarController extends Controller
 
         return view('admin.pendaftar.index', [
             'pendaftar'  => $query->paginate(10)->withQueryString(),
-            'statusList' => Gcs::STATUS_PENDAFTAR,
+            'statusList' => array_unique([...Gcs::STATUS_PENDAFTAR, ...Gcs::STATUS_TRIAL, 'Draft']),
             'programs'   => Program::urut()->get(),
             'paketList'  => Paket::bulanan()->get(),
             'urutList'   => ['terbaru' => 'Terbaru', 'terlama' => 'Terlama', 'nama_az' => 'Nama A–Z', 'nama_za' => 'Nama Z–A'],
@@ -56,15 +57,22 @@ class PendaftarController extends Controller
 
         return view('admin.pendaftar.show', [
             'pendaftar'  => $pendaftar,
-            'statusList' => Gcs::STATUS_PENDAFTAR,
+            'statusList' => $this->statusList($pendaftar),
+            'jadwalList' => Jadwal::aktif()->withCount('reservasi')->get(),
             'waLink'     => Gcs::waLink($pendaftar->whatsapp, $teks),
         ]);
+    }
+
+    private function statusList(Pendaftar $pendaftar): array
+    {
+        return $pendaftar->is_trial ? Gcs::STATUS_TRIAL : [...Gcs::STATUS_PENDAFTAR, 'Draft'];
     }
 
     public function update(Request $request, Pendaftar $pendaftar)
     {
         $data = $request->validate([
-            'status'        => ['required', Rule::in(Gcs::STATUS_PENDAFTAR)],
+            'status'        => ['required', Rule::in($this->statusList($pendaftar))],
+            'jadwal_id' => ['nullable', 'integer', Rule::exists('jadwal', 'id')->where('is_active', true)],
             'catatan_admin' => ['nullable', 'string', 'max:2000'],
         ], [
             'status.required' => 'Status wajib dipilih.',
@@ -72,13 +80,7 @@ class PendaftarController extends Controller
             'catatan_admin.max' => 'Catatan maksimal 2000 karakter.',
         ]);
 
-        $statusLama = $pendaftar->status;
-        $pendaftar->update($data);
-
-        $deskripsi = $statusLama !== $pendaftar->status
-            ? "Ubah status {$pendaftar->no_registrasi}: {$statusLama} → {$pendaftar->status}"
-            : "Perbarui catatan {$pendaftar->no_registrasi}";
-        LogAktivitas::catat('update_pendaftar', $deskripsi, $pendaftar->id);
+        Pendaftaran::ubah($pendaftar->id, $data);
 
         return back()->with('success', 'Data pendaftar berhasil diperbarui.');
     }
@@ -86,16 +88,14 @@ class PendaftarController extends Controller
     /** Soft delete: data diarsipkan, bisa dipulihkan. */
     public function destroy(Pendaftar $pendaftar)
     {
-        $pendaftar->delete();
-        LogAktivitas::catat('arsip_pendaftar', "Arsipkan pendaftar {$pendaftar->no_registrasi}", $pendaftar->id);
+        Pendaftaran::ubah($pendaftar->id, [], true);
 
         return redirect()->route('admin.pendaftar.index')->with('success', 'Pendaftar dipindahkan ke arsip.');
     }
 
     public function restore(Pendaftar $pendaftar)
     {
-        $pendaftar->restore();
-        LogAktivitas::catat('pulihkan_pendaftar', "Pulihkan pendaftar {$pendaftar->no_registrasi}", $pendaftar->id);
+        Pendaftaran::ubah($pendaftar->id, [], false);
 
         return redirect()->route('admin.pendaftar.show', $pendaftar)->with('success', 'Pendaftar berhasil dipulihkan.');
     }

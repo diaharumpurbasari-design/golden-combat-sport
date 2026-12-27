@@ -23,7 +23,7 @@
                     <td class="text-end text-nowrap">
                         <a href="{{ route('pelatih.show', $p->slug) }}" target="_blank" class="btn btn-sm btn-outline-dark" title="Lihat di website"><i class="bi bi-eye"></i></a>
                         <a href="{{ route('admin.pelatih.edit', $p) }}" class="btn btn-sm btn-outline-dark"><i class="bi bi-pencil"></i> Ubah</a>
-                        <form method="POST" action="{{ route('admin.pelatih.destroy', $p) }}" class="d-inline" onsubmit="return confirm('Hapus profil {{ $p->nama }}?')">@csrf @method('DELETE')<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
+                        <form method="POST" action="{{ route('admin.pelatih.destroy', $p) }}" class="d-inline" data-confirm="Hapus profil {{ $p->nama }}?" onsubmit="return confirm(this.dataset.confirm)">@csrf @method('DELETE')<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
                     </td>
                 </tr>
             @endforeach

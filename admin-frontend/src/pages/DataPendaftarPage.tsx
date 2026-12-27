@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useSave } from '../hooks/useSave';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
 import StatusBadge from '../components/StatusBadge';
@@ -12,17 +13,10 @@ import { useData } from '../context/DataContext';
 import type { Package, RegistrationStatus, Schedule } from '../types';
 import { formatDateTime, formatPackageShort, formatSchedule, getWhatsAppUrl } from '../utils/formatters';
 
-interface ParsedCsvRow {
-  child_name: string;
-  gender: 'laki_laki' | 'perempuan';
-  birth_date: string;
-  address: string;
-  parent_name: string;
-  parent_whatsapp: string;
-  package: Package;
-  schedule: Schedule;
-  status: RegistrationStatus;
-}
+import { parseRegistrationCsv, registrationHeader, type ParsedCsvRow } from '../utils/registrationCsv';
+
+import { useToday } from '../hooks/useToday';
+import { addDays, calcAge, dateRange } from '../utils/calendar';
 
 const PAGE_SIZE = 8;
 const DRAFT_KEY = 'gcs_draft_walkin_reg_v1';
@@ -79,15 +73,10 @@ function getDefaultDraft(defaultBranch: string): WalkInDraft {
   };
 }
 
-function calcAge(birthDate: string): number {
-  if (!birthDate) return 8;
-  const diff = Date.now() - new Date(birthDate).getTime();
-  const age = Math.floor(diff / (365.25 * 24 * 3600 * 1000));
-  return age > 0 && age < 100 ? age : 8;
-}
-
 export default function DataPendaftarPage() {
+  const { save, saving, saveError } = useSave();
   const navigate = useNavigate();
+  const today = useToday();
   const { user, addActivityLog } = useAuth();
   const { registrations, branches, addRegistration, importRegistrations, updateRegistration } = useData();
 
@@ -119,11 +108,9 @@ export default function DataPendaftarPage() {
       setDateTo('');
       return;
     }
-    const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - (preset === 'today' ? 0 : preset === '7d' ? 7 : 30));
-    setDateFrom(start.toISOString().slice(0, 10));
-    setDateTo(end.toISOString().slice(0, 10));
+    const [from, to] = dateRange(preset);
+    setDateFrom(from);
+    setDateTo(to);
   };
 
   const resetFilters = () => {
@@ -141,14 +128,16 @@ export default function DataPendaftarPage() {
   const [walkInOpen, setWalkInOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [csvRows, setCsvRows] = useState<ParsedCsvRow[]>([]);
+  const readVersion = useRef(0);
+  const [csvProgram, setCsvProgram] = useState('');
   const [csvError, setCsvError] = useState('');
   const [importNotice, setImportNotice] = useState('');
   const [draft, setDraft] = useState<WalkInDraft>(() => {
     try {
       const saved = localStorage.getItem(DRAFT_KEY);
-      if (saved) return { ...getDefaultDraft(branches[0] ?? 'Pencak Silat'), ...JSON.parse(saved) };
+      if (saved) return { ...getDefaultDraft(branches[0] ?? ''), ...JSON.parse(saved) };
     } catch { /* ignore */ }
-    return getDefaultDraft(branches[0] ?? 'Pencak Silat');
+    return getDefaultDraft(branches[0] ?? '');
   });
 
   useEffect(() => {
@@ -196,15 +185,16 @@ export default function DataPendaftarPage() {
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
-  const handleWalkInSubmit = (e: React.FormEvent) => {
+  const selectedBranch = branches.includes(draft.martialArt) ? draft.martialArt : draft.martialArt ? '' : branches[0] ?? '';
+  const handleWalkInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.childName.trim() || !draft.parentName.trim() || !draft.parentWa.trim()) return;
-    const created = addRegistration({
+    if (!draft.childName.trim() || !draft.parentName.trim() || !draft.parentWa.trim() || !draft.birthDate || !selectedBranch) return;
+    const result = await save(() => addRegistration({
       child_name: draft.childName.trim(),
       gender: draft.gender,
-      age: calcAge(draft.birthDate),
+      age: calcAge(draft.birthDate, today),
       birth_place: draft.birthPlace.trim() || 'Jakarta',
-      birth_date: draft.birthDate || '2017-01-01',
+      birth_date: draft.birthDate,
       address: draft.address.trim() || '-',
       health_history: draft.healthHistory.trim() || 'Tidak ada',
       parent_name: `${draft.parentName.trim()} (${
@@ -217,25 +207,27 @@ export default function DataPendaftarPage() {
       parent_instagram: draft.parentIg.trim() || '-',
       package: draft.pkg,
       schedule: draft.pkg === 'paket_2' ? 'sabtu_kamis' : draft.schedule,
-      martial_art: draft.martialArt,
+      martial_art: selectedBranch,
       source: 'walk_in',
       status: 'menunggu_pembayaran',
-    });
+    }));
+    if (!result) return;
+    const created = result.value;
     addActivityLog({
       admin_name: user?.name ?? 'Admin',
       activity_type: 'Pendaftaran Siswa',
       target: created.registration_number,
-      detail: `Mendaftarkan ${created.child_name} (${draft.martialArt})`,
+      detail: `Mendaftarkan ${created.child_name} (${selectedBranch})`,
       status: 'terkonfirmasi',
     });
-    const reset = getDefaultDraft(branches[0] ?? 'Pencak Silat');
+    const reset = getDefaultDraft(branches[0] ?? '');
     setDraft(reset);
     localStorage.removeItem(DRAFT_KEY);
     setWalkInOpen(false);
   };
 
   const handleDownloadCsvTemplate = () => {
-    const header = 'Nama Anak,Jenis Kelamin (L/P),Tanggal Lahir (YYYY-MM-DD),Alamat,Nama Orang Tua,WhatsApp,Paket (paket_1/paket_2),Jadwal (kamis/sabtu/sabtu_kamis),Status (aktif/menunggu_pembayaran)';
+    const header = registrationHeader;
     const sample = 'Bagas Pratama,L,2016-08-14,Jl. Kemang Selatan No. 9,Pak Hendra,081234567890,paket_1,kamis,aktif';
     const blob = new Blob([`${header}\n${sample}\n`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -246,72 +238,37 @@ export default function DataPendaftarPage() {
     URL.revokeObjectURL(url);
   };
 
-  const handleCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const closeImport = () => {
+    readVersion.current++;
+    setImportOpen(false);
+    setCsvRows([]);
     setCsvError('');
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      const lines = text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      if (lines.length < 2) {
-        setCsvRows([]);
-        setCsvError('File CSV minimal berisi 1 baris header dan 1 baris data siswa.');
-        return;
-      }
-      const sep = lines[0].includes(';') ? ';' : ',';
-      const parsed: ParsedCsvRow[] = [];
-      for (let i = 1; i < lines.length; i++) {
-        const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
-        if (!cols[0] || !cols[4] || !cols[5]) continue;
-        const genderRaw = (cols[1] ?? '').toLowerCase();
-        const pkgRaw = (cols[6] ?? '').toLowerCase().includes('2') ? 'paket_2' : 'paket_1';
-        const schedRaw = (cols[7] ?? '').toLowerCase();
-        const schedule: Schedule =
-          pkgRaw === 'paket_2' || schedRaw.includes('sabtu_kamis') || (schedRaw.includes('sabtu') && schedRaw.includes('kamis'))
-            ? 'sabtu_kamis'
-            : schedRaw.includes('sabtu')
-              ? 'sabtu'
-              : 'kamis';
-        const statusRaw = (cols[8] ?? '').toLowerCase();
-        const status: RegistrationStatus =
-          statusRaw === 'aktif'
-            ? 'aktif'
-            : statusRaw === 'draft'
-              ? 'draft'
-              : 'menunggu_pembayaran';
-
-        parsed.push({
-          child_name: cols[0],
-          gender: genderRaw.startsWith('p') ? 'perempuan' : 'laki_laki',
-          birth_date: /^\d{4}-\d{2}-\d{2}$/.test(cols[2] ?? '') ? cols[2] : '2017-01-01',
-          address: cols[3] || '-',
-          parent_name: cols[4],
-          parent_whatsapp: cols[5],
-          package: pkgRaw,
-          schedule,
-          status,
-        });
-      }
-      if (parsed.length === 0) {
-        setCsvError('Tidak ada baris data siswa yang valid ditemukan pada file CSV.');
-      }
-      setCsvRows(parsed);
-    };
-    reader.readAsText(file);
-    e.target.value = '';
   };
 
-  const handleConfirmImportCsv = () => {
-    if (csvRows.length === 0) return;
-    importRegistrations(
+  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const version = ++readVersion.current;
+    e.target.value = '';
+    setCsvRows([]);
+    setCsvError('');
+    try {
+      const text = await file.text();
+      if (version === readVersion.current) setCsvRows(parseRegistrationCsv(text));
+    } catch (error) {
+      if (version === readVersion.current) {
+        setCsvError(error instanceof Error ? error.message : 'File CSV tidak bisa dibaca.');
+      }
+    }
+  };
+
+  const handleConfirmImportCsv = async () => {
+    if (csvRows.length === 0 || !branches.includes(csvProgram)) return;
+    if (!await save(() => importRegistrations(
       csvRows.map((row) => ({
         child_name: row.child_name,
         gender: row.gender,
-        age: calcAge(row.birth_date),
+        age: calcAge(row.birth_date, today),
         birth_place: 'Jakarta',
         birth_date: row.birth_date,
         address: row.address,
@@ -322,11 +279,11 @@ export default function DataPendaftarPage() {
         parent_instagram: '-',
         package: row.package,
         schedule: row.schedule,
-        martial_art: branches[0] ?? 'Pencak Silat',
+        martial_art: csvProgram,
         source: 'walk_in',
         status: row.status,
       }))
-    );
+    ))) return;
     addActivityLog({
       admin_name: user?.name ?? 'Admin',
       activity_type: 'Import Data Siswa (CSV)',
@@ -335,8 +292,7 @@ export default function DataPendaftarPage() {
       status: 'terkonfirmasi',
     });
     setImportNotice(`${csvRows.length} data siswa berhasil diimpor ke sistem.`);
-    setCsvRows([]);
-    setImportOpen(false);
+    closeImport();
     setTimeout(() => setImportNotice(''), 4000);
   };
 
@@ -345,6 +301,7 @@ export default function DataPendaftarPage() {
       title="Data Pendaftar"
       breadcrumbs={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Data Pendaftar' }]}
     >
+      {!walkInOpen && !importOpen && saveError && <p role="alert" className="text-rose-700 text-sm mb-4">{saveError}</p>}
       {importNotice && (
         <div className="mb-4 px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
           {importNotice}
@@ -389,7 +346,7 @@ export default function DataPendaftarPage() {
               </svg>
               Export Laporan
             </OutlinedButton>
-            <OutlinedButton onClick={() => setImportOpen(true)} className="h-9 px-3 text-xs">
+            <OutlinedButton onClick={() => { setCsvProgram(branches[0] ?? ''); setImportOpen(true); }} className="h-9 px-3 text-xs">
               Import CSV
             </OutlinedButton>
             <PrimaryButton onClick={() => setWalkInOpen(true)} className="h-9 px-4 text-xs">
@@ -431,14 +388,14 @@ export default function DataPendaftarPage() {
           {paginated.length === 0 ? (
             <EmptyState />
           ) : (
-            <table className="w-full text-sm">
+            <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-zinc-200 bg-zinc-50/60">
-                  {['No. Pendaftaran', 'Nama Anak', 'Orang Tua / Wali', 'WhatsApp', 'Paket', 'Jadwal', 'Status', 'Aksi'].map((col) => (
+                  {['No. Daftar', 'Nama Anak', 'Orang Tua', 'WhatsApp', 'Paket', 'Jadwal', 'Status', 'Aksi'].map((col) => (
                     <th
                       key={col}
                       className={[
-                        'py-3 px-4 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider whitespace-nowrap',
+                        'py-2.5 px-2.5 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider whitespace-nowrap',
                         col === 'Aksi' ? 'text-right' : 'text-left',
                       ].join(' ')}
                     >
@@ -450,39 +407,40 @@ export default function DataPendaftarPage() {
               <tbody className="divide-y divide-zinc-100">
                 {paginated.map((reg) => (
                   <tr key={reg.id} className="hover:bg-zinc-50/80 transition-colors">
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="text-xs font-mono font-medium text-zinc-600">{reg.registration_number}</span>
+                    <td className="py-2.5 px-2.5 whitespace-nowrap">
+                      <span className="text-[11px] font-mono font-medium text-zinc-600">{reg.registration_number}</span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="font-medium text-zinc-950">{reg.child_name}</span>
+                    <td className="py-2.5 px-2.5 max-w-[140px]">
+                      <span className="font-medium text-zinc-950 block truncate" title={reg.child_name}>{reg.child_name}</span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="text-zinc-600">{reg.parent_name}</span>
+                    <td className="py-2.5 px-2.5 max-w-[120px]">
+                      <span className="text-zinc-600 block truncate" title={reg.parent_name}>{reg.parent_name}</span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="text-zinc-600 font-mono text-xs tabular-nums">{reg.parent_whatsapp}</span>
+                    <td className="py-2.5 px-2.5 whitespace-nowrap">
+                      <span className="text-zinc-600 font-mono text-[11px] tabular-nums">{reg.parent_whatsapp}</span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-2.5 whitespace-nowrap">
                       <span className="text-zinc-800">{formatPackageShort(reg.package)}</span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="text-zinc-500 text-xs">{formatSchedule(reg.schedule)}</span>
+                    <td className="py-2.5 px-2.5 max-w-[140px]">
+                      <span className="text-zinc-500 text-[11px] leading-snug block">{reg.schedule_label ?? formatSchedule(reg.schedule)}</span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-2.5 whitespace-nowrap">
                       <StatusBadge status={reg.status} />
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-2 justify-end">
+                    <td className="py-2.5 px-2.5 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5 justify-end">
                         <OutlinedButton
                           onClick={() => navigate(`/data-pendaftar/${reg.id}`)}
-                          className="text-xs h-8 px-3"
+                          className="text-[11px] h-7 px-2.5"
                         >
-                          Detail / Edit
+                          Detail
                         </OutlinedButton>
                         {reg.status === 'draft' && (
                           <OutlinedButton
-                            onClick={() => {
-                              updateRegistration(reg.id, { status: 'kedaluwarsa' });
+                            disabled={saving}
+                            onClick={async () => {
+                              if (!await save(() => updateRegistration(reg.id, { status: 'kedaluwarsa' }))) return;
                               addActivityLog({
                                 admin_name: user?.name ?? 'Admin',
                                 activity_type: 'Arsipkan Draft Pendaftar',
@@ -491,15 +449,16 @@ export default function DataPendaftarPage() {
                                 status: 'terkonfirmasi',
                               });
                             }}
-                            className="text-xs h-8 px-3 text-rose-600 border-rose-200 hover:bg-rose-50"
+                            className="text-[11px] h-7 px-2 text-rose-600 border-rose-200 hover:bg-rose-50"
                           >
-                            Arsipkan
+                            Arsip
                           </OutlinedButton>
                         )}
                         {reg.status === 'kedaluwarsa' && (
                           <OutlinedButton
-                            onClick={() => {
-                              updateRegistration(reg.id, { status: 'draft' });
+                            disabled={saving}
+                            onClick={async () => {
+                              if (!await save(() => updateRegistration(reg.id, { status: 'draft' }))) return;
                               addActivityLog({
                                 admin_name: user?.name ?? 'Admin',
                                 activity_type: 'Pulihkan Data Siswa',
@@ -508,7 +467,7 @@ export default function DataPendaftarPage() {
                                 status: 'terkonfirmasi',
                               });
                             }}
-                            className="text-xs h-8 px-3"
+                            className="text-[11px] h-7 px-2"
                           >
                             Pulihkan
                           </OutlinedButton>
@@ -517,9 +476,10 @@ export default function DataPendaftarPage() {
                           href={getWhatsAppUrl(reg.parent_whatsapp)}
                           target="_blank"
                           rel="noreferrer"
-                          className="h-8 px-3 rounded-lg border border-zinc-200 bg-white text-zinc-700 text-xs font-medium inline-flex items-center hover:bg-zinc-50 transition-colors"
+                          className="h-7 px-2 rounded-lg border border-zinc-200 bg-white text-zinc-700 text-[11px] font-medium inline-flex items-center hover:bg-zinc-50 transition-colors"
+                          title="Hubungi via WhatsApp"
                         >
-                          WhatsApp
+                          WA
                         </a>
                       </div>
                     </td>
@@ -554,7 +514,7 @@ export default function DataPendaftarPage() {
               </div>
               <button
                 type="button"
-                onClick={() => { setImportOpen(false); setCsvRows([]); setCsvError(''); }}
+                disabled={saving} onClick={closeImport}
                 className="text-xs text-zinc-500 hover:text-zinc-950 cursor-pointer"
               >
                 Tutup
@@ -570,16 +530,25 @@ export default function DataPendaftarPage() {
               </OutlinedButton>
             </div>
 
+            <label className="block text-xs font-medium text-zinc-700">
+              Program untuk semua siswa di file ini
+              <select value={branches.includes(csvProgram) ? csvProgram : ''} onChange={(e) => setCsvProgram(e.target.value)}
+                disabled={saving} className="mt-1.5 w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white">
+                <option value="" disabled>{branches.length ? 'Pilih program aktif' : 'Belum ada program aktif'}</option>
+                {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+              </select>
+            </label>
             <div>
               <label className="block text-xs font-medium text-zinc-700 mb-1.5">Pilih File CSV (.csv)</label>
               <input
                 type="file"
                 accept=".csv,text/csv"
-                onChange={handleCsvUpload}
+                disabled={saving} onChange={handleCsvUpload}
                 className="w-full text-xs text-zinc-700 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-zinc-200 file:text-xs file:font-medium file:bg-white file:text-zinc-900 hover:file:bg-zinc-50 cursor-pointer"
               />
             </div>
 
+            {saveError && <p role="alert" className="text-rose-700 text-sm">{saveError}</p>}
             {csvError && (
               <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                 {csvError}
@@ -599,14 +568,14 @@ export default function DataPendaftarPage() {
             <div className="flex justify-end gap-2 pt-2 border-t border-zinc-100">
               <OutlinedButton
                 type="button"
-                onClick={() => { setImportOpen(false); setCsvRows([]); setCsvError(''); }}
+                disabled={saving} onClick={closeImport}
                 className="h-9 px-4 text-xs"
               >
                 Batal
               </OutlinedButton>
               <PrimaryButton
                 type="button"
-                disabled={csvRows.length === 0}
+                disabled={saving || csvRows.length === 0 || !branches.includes(csvProgram)}
                 onClick={handleConfirmImportCsv}
                 className="h-9 px-4 text-xs"
               >
@@ -668,16 +637,18 @@ export default function DataPendaftarPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Tanggal, Bulan, Tahun Lahir</label>
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">Tanggal Lahir Anak *</label>
                   <input
                     type="date"
+                    required
+                    max={addDays(today, -1)}
                     value={draft.birthDate}
                     onChange={(e) => updateDraft('birthDate', e.target.value)}
                     className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm"
                   />
                   {draft.birthDate && (
                     <p className="text-[11px] font-medium text-zinc-700 mt-1">
-                      Umur tercatat otomatis: <span className="font-bold text-zinc-950">{calcAge(draft.birthDate)} tahun</span>
+                      Umur tercatat otomatis: <span className="font-bold text-zinc-950">{calcAge(draft.birthDate, today)} tahun</span>
                     </p>
                   )}
                 </div>
@@ -785,10 +756,11 @@ export default function DataPendaftarPage() {
                 <div>
                   <label className="block text-xs font-medium text-zinc-700 mb-1">Cabang Bela Diri</label>
                   <select
-                    value={draft.martialArt}
+                    required value={selectedBranch}
                     onChange={(e) => updateDraft('martialArt', e.target.value)}
                     className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-xs bg-white"
                   >
+                    <option value="" disabled>{branches.length ? 'Pilih program aktif' : 'Belum ada program aktif'}</option>
                     {branches.map((b) => (
                       <option key={b} value={b}>{b}</option>
                     ))}
@@ -817,8 +789,9 @@ export default function DataPendaftarPage() {
                       onChange={(e) => updateDraft('schedule', e.target.value as Schedule)}
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-xs bg-white"
                     >
-                      <option value="kamis">Kamis (Sore), 16.30–18.00 WIB</option>
-                      <option value="sabtu">Sabtu (Pagi), 07.30–09.30 WIB</option>
+                      <option value="belum_ditentukan">Belum ditentukan (tanpa reservasi)</option>
+                      <option value="kamis">Kamis</option>
+                      <option value="sabtu">Sabtu</option>
                     </select>
                   )}
                 </div>
@@ -829,7 +802,8 @@ export default function DataPendaftarPage() {
               <OutlinedButton type="button" onClick={() => setWalkInOpen(false)} className="h-9 px-4 text-xs">
                 Batal
               </OutlinedButton>
-              <PrimaryButton type="submit" className="h-9 px-4 text-xs">
+              {saveError && <p role="alert" className="text-rose-700 text-sm mr-auto">{saveError}</p>}
+              <PrimaryButton disabled={saving} type="submit" className="h-9 px-4 text-xs">
                 Simpan Pendaftaran
               </PrimaryButton>
             </div>
@@ -853,7 +827,7 @@ export default function DataPendaftarPage() {
             r.parent_name,
             r.parent_whatsapp,
             formatPackageShort(r.package),
-            formatSchedule(r.schedule),
+            r.schedule_label ?? formatSchedule(r.schedule),
             r.status,
           ],
         }))}

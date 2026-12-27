@@ -2,33 +2,42 @@
 
 namespace App\Http\Controllers;
 
-use App\Helpers\CodeGenerator;
 use App\Helpers\Gcs;
 use App\Models\Invoice;
 use App\Models\LogAktivitas;
 use App\Models\Paket;
 use App\Models\Pendaftar;
+use App\Services\Pendaftaran;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class CekStatusController extends Controller
 {
     public function index(Request $request)
     {
-        $modeCari = $request->query('mode', 'kode') === 'lupa' ? 'lupa' : 'kode';
-        $q = trim((string) $request->query('q', ''));
-        $waLast4 = preg_replace('/\D+/', '', (string) $request->query('wa_last4', ''));
-        $waFull = preg_replace('/\D+/', '', (string) $request->query('wa_full', ''));
-        $tglLahir = trim((string) $request->query('tanggal_lahir', ''));
-        $namaAnak = trim((string) $request->query('nama_anak', ''));
+        $post = $request->isMethod('post');
+        $modeForm = $post ? $request->post('mode') : $request->query('mode');
+        $modeCari = $modeForm === 'lupa' ? 'lupa' : 'kode';
+        // Tautan lama hanya membuka formulir. Jangan teruskan identitas dari URL.
+        if (array_intersect(['q', 'wa_last4', 'wa_full', 'tanggal_lahir', 'nama_anak'], $request->query->keys())) {
+            return redirect()->route('cek-status', $modeCari === 'lupa' ? ['mode' => 'lupa'] : []);
+        }
+
+        $fields = $post ? array_filter($request->post(), 'is_string') : [];
+        $q = trim($fields['q'] ?? '');
+        $waLast4 = preg_replace('/\D+/', '', $fields['wa_last4'] ?? '');
+        $waFull = preg_replace('/\D+/', '', $fields['wa_full'] ?? '');
+        $tglLahir = trim($fields['tanggal_lahir'] ?? '');
+        $namaAnak = trim($fields['nama_anak'] ?? '');
 
         $hasil = collect();
         $recovered = collect();
         $mode = null; // 'verified' | 'need_fields'
         $rateLimited = false;
-        $submitted = ($modeCari === 'kode' && ($q !== '' || $waLast4 !== '' || $tglLahir !== ''))
-            || ($modeCari === 'lupa' && ($waFull !== '' || $tglLahir !== '' || $namaAnak !== ''));
+        $submitted = $post && $modeForm !== 'siapkan';
 
         if ($submitted) {
             $ipKey = 'cek-status-fail:' . $request->ip();
@@ -39,9 +48,11 @@ class CekStatusController extends Controller
                     if (strlen($waFull) < 9 || $tglLahir === '' || mb_strlen($namaAnak) < 2) {
                         $mode = 'need_fields';
                     } else {
-                        $nomor = [$waFull, Gcs::nomorWa($waFull)];
-                        if (str_starts_with($waFull, '62')) {
-                            $nomor[] = '0' . substr($waFull, 2);
+                        $normal = Gcs::nomorWa($waFull);
+                        $nomor = [$waFull, $normal];
+                        if (str_starts_with($normal, '628')) {
+                            $nomor[] = '0' . substr($normal, 2);
+                            $nomor[] = substr($normal, 2);
                         }
                         $needleName = mb_strtolower(preg_replace('/\s+/', ' ', $namaAnak));
                         $candidates = Pendaftar::whereIn('whatsapp', $nomor)
@@ -62,7 +73,7 @@ class CekStatusController extends Controller
                     if ($cleanQ === '' || $tglLahir === '' || strlen($waLast4) !== 4) {
                         $mode = 'need_fields';
                     } else {
-                        $found = Pendaftar::with(['program', 'paket', 'invoice', 'pembayaran'])
+                        $found = Pendaftar::with(['program', 'paket', 'sesiLatihan', 'invoice', 'pembayaran'])
                             ->whereRaw("REPLACE(REPLACE(UPPER(no_registrasi), '-', ''), ' ', '') = ?", [$cleanQ])
                             ->whereDate('tanggal_lahir', $tglLahir)
                             ->get();
@@ -105,40 +116,27 @@ class CekStatusController extends Controller
             'durasi_bulan' => ['required', 'integer', Rule::in([1, 3, 6, 12])],
         ]);
 
-        $pendaftar = Pendaftar::where('token', $data['token'])->firstOrFail();
-        abort_if($pendaftar->is_trial, 403, 'Peserta Coba Gratis silakan daftar sebagai anggota penuh.');
+        return DB::transaction(function () use ($data) {
+            $p = Pendaftar::where('token', $data['token'])->lockForUpdate()->firstOrFail();
+            abort_if($p->is_trial, 403, 'Peserta Coba Gratis silakan daftar sebagai anggota penuh.');
+            $terakhir = $p->invoice()->latest('id')->lockForUpdate()->first();
+            if (($terakhir && $terakhir->status !== 'Lunas') || $p->pembayaran()->where('status', 'Menunggu Konfirmasi')->exists()) {
+                return redirect()->route('pembayaran.show', $p->token)
+                    ->with('error', 'Masih ada tagihan yang belum selesai. Periksa tagihan ini sebelum memperpanjang.');
+            }
+            $paket = Paket::aktif()->bulanan()->find($data['paket_id']);
+            if ($p->status !== 'Aktif' || ! $paket) {
+                throw ValidationException::withMessages(['paket_id' => 'Perpanjangan hanya tersedia untuk anggota dan paket bulanan yang aktif.']);
+            }
+            $p->paket_id = $paket->id;
+            Pendaftaran::simpan($p);
+            $durasi = (int) $data['durasi_bulan'];
+            $invoice = Invoice::terbitkan($p, Invoice::rincian($paket, $durasi, true));
+            LogAktivitas::catat('perpanjangan_paket',
+                "Orang tua {$p->nama_ortu} membuat tagihan perpanjangan {$durasi} bulan ({$invoice->no_invoice})", $p->id);
 
-        $paket = Paket::findOrFail($data['paket_id']);
-        $durasi = (int) $data['durasi_bulan'];
-        $total = $paket->harga * $durasi;
-
-        do {
-            $noInvoice = CodeGenerator::generate('INV');
-        } while (Invoice::where('no_invoice', $noInvoice)->exists());
-
-        Invoice::create([
-            'no_invoice'     => $noInvoice,
-            'pendaftar_id'   => $pendaftar->id,
-            'items'          => [[
-                'nama'   => "Perpanjangan {$paket->nama} ({$durasi} Bulan)",
-                'jumlah' => $total,
-            ]],
-            'subtotal'       => $total,
-            'diskon'         => 0,
-            'total'          => $total,
-            'status'         => 'Belum Dibayar',
-            'diterbitkan_at' => now(),
-        ]);
-
-        $pendaftar->update(['paket_id' => $paket->id]);
-
-        LogAktivitas::catat(
-            'perpanjangan_paket',
-            "Orang tua {$pendaftar->nama_ortu} membuat tagihan perpanjangan {$durasi} bulan ({$noInvoice})",
-            $pendaftar->id
-        );
-
-        return redirect()->route('pembayaran.show', $pendaftar->token)
-            ->with('success', "Tagihan perpanjangan {$durasi} bulan ({$noInvoice}) berhasil dibuat. Silakan lanjutkan pembayaran.");
+            return redirect()->route('pembayaran.show', $p->token)
+                ->with('success', "Tagihan perpanjangan {$durasi} bulan ({$invoice->no_invoice}) berhasil dibuat. Silakan lanjutkan pembayaran.");
+        }, 3);
     }
 }

@@ -1,10 +1,11 @@
+import { useSave } from '../hooks/useSave';
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
 import StatusBadge, { PaymentStatusBadge } from '../components/StatusBadge';
 import { PrimaryButton, OutlinedButton } from '../components/Buttons';
 import { useAuth } from '../context/AuthContext';
-import { useData } from '../context/DataContext';
+import { useData, type ExtendedRegistration } from '../context/DataContext';
 import type { Package, RegistrationStatus, Schedule } from '../types';
 import {
   formatCurrency,
@@ -30,10 +31,34 @@ function InfoRow({ label, value, mono = false }: { label: string; value: string;
 export default function DetailPendaftarPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { user, addActivityLog } = useAuth();
-  const { registrations, payments: allPayments, updateRegistration } = useData();
+  const { registrations, isSyncing } = useData();
+  const reg = registrations.find((item) => item.id === id);
+  if (!reg && isSyncing) {
+    return <AppLayout title="Memuat data"><p role="status">Memuat data…</p></AppLayout>;
+  }
+  if (!reg) {
+    return (
+      <AppLayout title="Pendaftar tidak ditemukan">
+        <div className="bg-white border border-zinc-200 rounded-xl p-8 text-center space-y-3 max-w-lg mx-auto">
+          <h2 className="text-base font-semibold text-zinc-950">Data pendaftar tidak tersedia</h2>
+          <p className="text-xs text-zinc-600 leading-relaxed">Muat ulang halaman atau kembali ke daftar pendaftar.</p>
+          <OutlinedButton onClick={() => navigate('/data-pendaftar')} className="h-9 px-3.5 text-xs">
+            Kembali ke Data Pendaftar
+          </OutlinedButton>
+        </div>
+      </AppLayout>
+    );
+  }
 
-  const reg = registrations.find((r) => r.id === id) ?? registrations[0];
+  return <DetailPendaftar key={reg.id} reg={reg} />;
+}
+
+function DetailPendaftar({ reg }: { reg: ExtendedRegistration }) {
+  const { save, saving, saveError } = useSave();
+  const navigate = useNavigate();
+  const { user, addActivityLog } = useAuth();
+  const { payments: allPayments, updateRegistration } = useData();
+
   const payments = allPayments.filter((p) => p.registration_id === reg.id);
 
   const calcAgeFromDate = (dob: string, fallback: number) => {
@@ -51,15 +76,15 @@ export default function DetailPendaftarPage() {
   const [age, setAge] = useState(String(reg.age));
   const [parentName, setParentName] = useState(reg.parent_name);
   const [parentWa, setParentWa] = useState(reg.parent_whatsapp);
-  const [parentEmail, setParentEmail] = useState(reg.parent_email ?? '');
-  const [parentInstagram, setParentInstagram] = useState(reg.parent_instagram ?? '');
+  const [parentEmail, setParentEmail] = useState(reg.parent_email === '-' ? '' : reg.parent_email ?? '');
+  const [parentInstagram, setParentInstagram] = useState(reg.parent_instagram === '-' ? '' : reg.parent_instagram ?? '');
   const [address, setAddress] = useState(reg.address);
   const [healthHistory, setHealthHistory] = useState(reg.health_history);
   const [pkg, setPkg] = useState<Package>(reg.package);
   const [schedule, setSchedule] = useState<Schedule>(reg.schedule);
   const [regStatus, setRegStatus] = useState<RegistrationStatus>(reg.status);
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     const nextChild = childName.trim();
     const nextBirthPlace = birthPlace.trim();
@@ -90,7 +115,7 @@ export default function DetailPendaftarPage() {
       changes.push(`Catatan Kesehatan: "${reg.health_history || '-'}" → "${nextHealth || '-'}"`);
     }
 
-    updateRegistration(reg.id, {
+    if (!await save(() => updateRegistration(reg.id, {
       child_name: nextChild,
       gender,
       birth_place: nextBirthPlace,
@@ -100,12 +125,12 @@ export default function DetailPendaftarPage() {
       parent_whatsapp: nextWa,
       parent_email: nextEmail,
       parent_instagram: nextIg,
-      address: nextAddress,
+      ...(nextAddress === reg.address ? {} : { address: nextAddress }),
       health_history: nextHealth,
-      package: pkg,
-      schedule,
-      status: regStatus,
-    });
+      ...(pkg !== reg.package ? { package: pkg } : {}),
+      ...(schedule !== reg.schedule ? { schedule } : {}),
+      ...(regStatus !== reg.status ? { status: regStatus } : {}),
+    }))) return;
     addActivityLog({
       admin_name: user?.name ?? 'Admin',
       activity_type: 'Edit Data Siswa',
@@ -258,7 +283,11 @@ export default function DetailPendaftarPage() {
               <label className="block text-xs font-medium text-zinc-700 mb-1">Paket Dipilih</label>
               <select
                 value={pkg}
-                onChange={(e) => setPkg(e.target.value as Package)}
+                onChange={(e) => {
+                  const next = e.target.value as Package;
+                  setPkg(next);
+                  setSchedule(next === 'paket_2' ? 'sabtu_kamis' : 'belum_ditentukan');
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm bg-white"
               >
                 <option value="paket_1">Paket 1 (4x/Bulan)</option>
@@ -268,13 +297,15 @@ export default function DetailPendaftarPage() {
             <div>
               <label className="block text-xs font-medium text-zinc-700 mb-1">Jadwal Latihan</label>
               <select
+                disabled={pkg === 'paket_2'}
                 value={schedule}
                 onChange={(e) => setSchedule(e.target.value as Schedule)}
                 className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm bg-white"
               >
-                <option value="sabtu">Sabtu, 07.30–09.30</option>
-                <option value="kamis">Kamis, 16.30–18.00</option>
-                <option value="sabtu_kamis">Sabtu &amp; Kamis</option>
+                <option value="belum_ditentukan">Belum ditentukan</option>
+                <option value="sabtu">Sabtu</option>
+                <option value="kamis">Kamis</option>
+                {pkg === 'paket_2' && <option value="sabtu_kamis">Sabtu &amp; Kamis</option>}
               </select>
             </div>
             <div>
@@ -311,7 +342,8 @@ export default function DetailPendaftarPage() {
             <OutlinedButton type="button" onClick={() => setEditing(false)} className="h-9 px-4 text-xs">
               Batal
             </OutlinedButton>
-            <PrimaryButton type="submit" className="h-9 px-4 text-xs">
+            {saveError && <p role="alert" className="text-rose-700 text-sm mr-auto">{saveError}</p>}
+            <PrimaryButton disabled={saving} type="submit" className="h-9 px-4 text-xs">
               Simpan Perubahan
             </PrimaryButton>
           </div>
@@ -352,7 +384,7 @@ export default function DetailPendaftarPage() {
             Program &amp; Waktu Daftar
           </h2>
           <InfoRow label="Paket Dipilih" value={formatPackage(reg.package)} />
-          <InfoRow label="Jadwal Latihan" value={formatSchedule(reg.schedule)} />
+          <InfoRow label="Jadwal Latihan" value={reg.schedule_label ?? formatSchedule(reg.schedule)} />
           <InfoRow label="Waktu Daftar" value={formatDateTime(reg.created_at)} />
           <InfoRow label="Diperbarui" value={formatDateTime(reg.updated_at)} />
         </div>

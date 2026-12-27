@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\LogAktivitas;
 use App\Models\Paket;
+use App\Services\Tarif;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -35,21 +36,15 @@ class PaketController extends Controller
 
     public function update(Request $request, Paket $paket)
     {
-        $paket->update($this->validasi($request, $paket));
-        LogAktivitas::catat('ubah_paket', "Ubah paket {$paket->nama} (harga {$paket->harga})");
+        Tarif::ubahPaket($paket->id, $this->validasi($request, $paket));
 
         return redirect()->route('admin.paket.index')->with('success', 'Paket berhasil diperbarui.');
     }
 
     public function destroy(Paket $paket)
     {
-        if ($paket->pendaftar()->exists()) {
-            return back()->with('error', 'Paket sudah dipakai pendaftar. Nonaktifkan saja, jangan dihapus.');
-        }
-
         $nama = $paket->nama;
-        $paket->delete();
-        LogAktivitas::catat('hapus_paket', "Hapus paket {$nama}");
+        Tarif::hapusPaket($paket->id);
 
         return back()->with('success', "Paket {$nama} dihapus.");
     }
@@ -62,7 +57,7 @@ class PaketController extends Controller
             'tipe'      => ['required', Rule::in(['bulanan', 'registrasi'])],
             'deskripsi' => ['nullable', 'string', 'max:255'],
             'frekuensi' => ['nullable', 'string', 'max:40'],
-            'harga'     => ['required', 'integer', 'min:0'],
+            'harga'     => ['required', 'integer', 'min:0', 'max:4294967295'],
             'urutan'    => ['nullable', 'integer', 'min:0'],
         ], [
             'required' => ':attribute wajib diisi.',

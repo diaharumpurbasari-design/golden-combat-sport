@@ -1,18 +1,15 @@
 import { useParams } from 'react-router-dom';
 import StrukCard from '../components/StrukCard';
 import { useData, type ExtendedPayment, type ExtendedRegistration } from '../context/DataContext';
-import { formatCurrency, formatPackage, formatPaymentMethod } from '../utils/formatters';
+import { formatCurrency, formatPaymentMethod } from '../utils/formatters';
+import { receiptDetails } from '../utils/receipt';
 import { triggerReceiptPrint } from '../utils/printReceipt';
 
-function downloadReceiptImage(payment: ExtendedPayment, reg?: ExtendedRegistration) {
-  const isApproved = payment.status === 'terkonfirmasi';
-  const duration = payment.duration_months ?? 1;
-  const includeReg = payment.payment_type === 'registrasi_iuran_pertama';
-  const registrasiFee = includeReg ? 150000 : 0;
-  const monthlyFee = reg?.package === 'paket_2' ? 250000 : 150000;
-  const subtotalIuran = monthlyFee * duration;
-  const subtotalAll = registrasiFee + subtotalIuran;
-  const diskon = payment.discount_amount ?? 0;
+function downloadReceiptImage(
+  payment: ExtendedPayment,
+  reg: ExtendedRegistration | undefined
+) {
+  const { items, subtotal, discount, status, date } = receiptDetails(payment);
 
   const canvas = document.createElement('canvas');
   canvas.width = 480;
@@ -47,7 +44,7 @@ function downloadReceiptImage(payment: ExtendedPayment, reg?: ExtendedRegistrati
     ctx.fillStyle = bold ? '#09090b' : '#3f3f46';
     ctx.font = bold ? 'bold 14px monospace' : '13px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(label, 28, yPos);
+    ctx.fillText(label, 28, yPos, 424 - ctx.measureText(val).width - 10);
     ctx.textAlign = 'right';
     ctx.fillText(val, 452, yPos);
   };
@@ -57,22 +54,21 @@ function downloadReceiptImage(payment: ExtendedPayment, reg?: ExtendedRegistrati
   drawRow('No. Daftar', reg?.registration_number ?? '-', 152);
   drawRow('Siswa', reg?.child_name ?? '-', 174);
   drawRow('Orang Tua', reg?.parent_name ?? '-', 196);
-  drawRow('Tgl Bayar', payment.created_at.slice(0, 16).replace('T', ' '), 218);
+  drawRow('Tgl Bayar', date, 218);
   drawRow('Admin', payment.recorded_by || 'Admin GCS', 240);
 
   drawDash(260);
-  drawRow(`${reg ? formatPackage(reg.package) : 'Iuran'} (${duration} bln)`, formatCurrency(subtotalIuran), 286, true);
-  let y = 308;
-  if (includeReg) {
-    drawRow('Biaya Registrasi Awal', formatCurrency(registrasiFee), y);
+  let y = 286;
+  for (const item of items) {
+    drawRow(item.nama, formatCurrency(item.jumlah), y, true);
     y += 22;
   }
 
   drawDash(y + 4);
   y += 28;
-  drawRow('Subtotal', formatCurrency(subtotalAll), y);
+  drawRow('Subtotal', formatCurrency(subtotal), y);
   y += 22;
-  drawRow('Diskon Beasiswa', diskon > 0 ? `- ${formatCurrency(diskon)}` : '0', y);
+  drawRow('Diskon', discount > 0 ? `- ${formatCurrency(discount)}` : '0', y);
   y += 14;
 
   drawDash(y + 6);
@@ -81,7 +77,7 @@ function downloadReceiptImage(payment: ExtendedPayment, reg?: ExtendedRegistrati
   y += 22;
   drawRow('Metode', formatPaymentMethod(payment.method), y);
   y += 22;
-  drawRow('Status', isApproved ? 'LUNAS / DISETUJUI' : 'MENUNGGU VERIFIKASI', y, true);
+  drawRow('Status', status, y, true);
   y += 20;
 
   drawDash(y + 6);
@@ -119,7 +115,7 @@ export default function StrukPublikPage() {
   const { id } = useParams<{ id: string }>();
   const { payments, registrations } = useData();
 
-  const payment = payments.find((p) => p.id === id) ?? payments[0];
+  const payment = payments.find((p) => p.id === id);
   const reg = registrations.find((r) => r.id === payment?.registration_id);
 
   if (!payment) {

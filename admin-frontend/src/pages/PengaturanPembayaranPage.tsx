@@ -2,11 +2,13 @@ import { useState } from 'react';
 import AppLayout from '../components/AppLayout';
 import { OutlinedButton, PrimaryButton } from '../components/Buttons';
 import ConfirmModal from '../components/ConfirmModal';
-import { useData, type PaymentChannelMaster } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
+import { useData, type MasterPackage, type PaymentChannelMaster } from '../context/DataContext';
+import { getApiToken } from '../utils/apiClient';
+import { useSave } from '../hooks/useSave';
 import { formatCurrency } from '../utils/formatters';
 
-interface MasterPackageItem {
+interface PaketDraft {
   id: string;
   nama: string;
   frekuensi: string;
@@ -14,17 +16,18 @@ interface MasterPackageItem {
   aktif: boolean;
 }
 
-const PKG_STORAGE_KEY = 'gcs_master_packages_v2';
-
-const DEFAULT_PACKAGES: MasterPackageItem[] = [
-  { id: 'pkg-1', nama: 'Paket 1', frekuensi: '4x / Bulan (1x seminggu)', harga: '150000', aktif: true },
-  { id: 'pkg-2', nama: 'Paket 2', frekuensi: '8x / Bulan (2x seminggu)', harga: '250000', aktif: true },
-];
-
 export default function PengaturanPembayaranPage() {
   const { user, addActivityLog } = useAuth();
+  const { save, saving, saveError } = useSave();
+  const online = Boolean(getApiToken());
   const {
     paymentChannels,
+    settings,
+    packages,
+    saveSettings,
+    savePackage,
+    addPackage,
+    deletePackage,
     addPaymentChannel,
     updatePaymentChannel,
     togglePaymentChannel,
@@ -33,7 +36,7 @@ export default function PengaturanPembayaranPage() {
 
   const [editingChannel, setEditingChannel] = useState<PaymentChannelMaster | null>(null);
   const [confirmDeleteCh, setConfirmDeleteCh] = useState<PaymentChannelMaster | null>(null);
-  const [confirmDeletePkg, setConfirmDeletePkg] = useState<MasterPackageItem | null>(null);
+  const [confirmDeletePkg, setConfirmDeletePkg] = useState<MasterPackage | null>(null);
 
   const [newNama, setNewNama] = useState('');
   const [newNomor, setNewNomor] = useState('');
@@ -42,35 +45,30 @@ export default function PengaturanPembayaranPage() {
   const [newQrisImage, setNewQrisImage] = useState<string>('');
   const [showAddChannel, setShowAddChannel] = useState(false);
 
-  const [regFee, setRegFee] = useState('150000');
-  const [packages, setPackages] = useState<MasterPackageItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(PKG_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : DEFAULT_PACKAGES;
-    } catch {
-      return DEFAULT_PACKAGES;
-    }
-  });
+  const [feeDraft, setRegFee] = useState<string | null>(null);
+  const regFee = feeDraft ?? String(settings.biaya_registrasi ?? 0);
   const [showAddPkg, setShowAddPkg] = useState(false);
-  const [editingPkg, setEditingPkg] = useState<MasterPackageItem | null>(null);
+  const [editingPkg, setEditingPkg] = useState<PaketDraft | null>(null);
   const [newPkgNama, setNewPkgNama] = useState('');
   const [newPkgFrek, setNewPkgFrek] = useState('');
   const [newPkgHarga, setNewPkgHarga] = useState('');
-  const [effectiveDate, setEffectiveDate] = useState('2026-11-29');
-  const [waAdmin, setWaAdmin] = useState('0818-0785-1183');
+  const [waDraft, setWaAdmin] = useState<string | null>(null);
+  const waAdmin = waDraft ?? settings.whatsapp_admin ?? '';
   const [saved, setSaved] = useState(false);
   const [pkgError, setPkgError] = useState('');
 
-  const persistPackages = (next: MasterPackageItem[]) => {
-    setPackages(next);
-    localStorage.setItem(PKG_STORAGE_KEY, JSON.stringify(next));
-  };
+  const monthlyPackages = packages.filter((p) => p.kode !== 'REGISTRASI');
 
   const handleQrisFile = (file: File | undefined, onLoaded: (dataUrl: string) => void) => {
     if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') onLoaded(reader.result);
+      if (typeof reader.result === 'string' && /^data:image\/(jpeg|png|webp|gif);base64,/i.test(reader.result)) {
+        onLoaded(reader.result);
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -93,15 +91,31 @@ export default function PengaturanPembayaranPage() {
     setShowAddChannel(false);
   };
 
-  const handleSaveEditChannel = (e: React.FormEvent) => {
+  const handleSaveEditChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingChannel) return;
-    updatePaymentChannel(editingChannel);
+    setSaved(false);
+    if (!await save(() => updatePaymentChannel(editingChannel))) return;
     setEditingChannel(null);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaved(false);
+    if (feeDraft === null && waDraft === null) return;
+    if (!await save(() => saveSettings({
+      ...(feeDraft !== null && { biaya_registrasi: Number(regFee) }),
+      ...(waDraft !== null && { whatsapp_admin: waAdmin.trim() || null }),
+    }))) return;
+    setRegFee(null);
+    setWaAdmin(null);
+    addActivityLog({
+      admin_name: user?.name ?? 'Super Admin',
+      activity_type: 'Ubah Pengaturan Umum',
+      target: 'Biaya Registrasi & WA Admin',
+      detail: `Biaya registrasi ${formatCurrency(Number(regFee) || 0)}, WA Admin ${waAdmin.trim() || '-'}`,
+      status: 'berhasil',
+    });
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
   };
@@ -111,9 +125,10 @@ export default function PengaturanPembayaranPage() {
       title="Harga & Rekening"
       breadcrumbs={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Harga & Rekening' }]}
     >
-      {saved && (
+      {saveError && <p role="alert" className="mb-4 text-sm text-rose-700">{saveError}</p>}
+      {saved && !saveError && (
         <div className="mb-4 px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium">
-          Perubahan berhasil disimpan.
+          {online ? 'Perubahan berhasil disimpan.' : 'Perubahan hanya tersimpan di perangkat ini.'}
         </div>
       )}
 
@@ -124,17 +139,17 @@ export default function PengaturanPembayaranPage() {
             <div>
               <h2 className="text-sm font-semibold text-zinc-950">Data Master Metode Pembayaran</h2>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Metode yang aktif otomatis muncul di halaman pembayaran.
+                {online ? 'Halaman pembayaran mendukung tunai dan satu rekening transfer.' : 'Mode lokal. Metode hanya tersimpan di perangkat ini.'}
               </p>
             </div>
-            {!showAddChannel && (
+            {!online && !showAddChannel && (
               <PrimaryButton onClick={() => setShowAddChannel(true)} className="h-9 px-4 text-xs">
                 + Tambah Rekening
               </PrimaryButton>
             )}
           </div>
 
-          {showAddChannel && (
+          {!online && showAddChannel && (
             <form onSubmit={handleAddChannel} className="p-4 mb-4 rounded-xl bg-zinc-50 border border-zinc-200 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
@@ -201,7 +216,7 @@ export default function PengaturanPembayaranPage() {
                 <OutlinedButton type="button" onClick={() => setShowAddChannel(false)} className="h-8 px-3 text-xs">
                   Batal
                 </OutlinedButton>
-                <PrimaryButton type="submit" className="h-9 px-4 text-xs">
+                <PrimaryButton type="submit" disabled={saving} className="h-9 px-4 text-xs">
                   Simpan
                 </PrimaryButton>
               </div>
@@ -216,6 +231,7 @@ export default function PengaturanPembayaranPage() {
                   Tutup
                 </button>
               </div>
+              {(!online || editingChannel.id === 'ch-transfer') && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-zinc-700 mb-1">
@@ -223,7 +239,7 @@ export default function PengaturanPembayaranPage() {
                   </label>
                   <input
                     required
-                    value={editingChannel.nama}
+                    maxLength={60} value={editingChannel.nama}
                     onChange={(e) => setEditingChannel({ ...editingChannel, nama: e.target.value })}
                     className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs"
                   />
@@ -261,7 +277,7 @@ export default function PengaturanPembayaranPage() {
                     <>
                       <label className="block text-xs font-medium text-zinc-700 mb-1">No. Rekening</label>
                       <input
-                        value={editingChannel.nomor}
+                        maxLength={40} value={editingChannel.nomor}
                         onChange={(e) => setEditingChannel({ ...editingChannel, nomor: e.target.value })}
                         placeholder="Isi nomor rekening"
                         className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs font-mono"
@@ -273,26 +289,27 @@ export default function PengaturanPembayaranPage() {
                   <div>
                     <label className="block text-xs font-medium text-zinc-700 mb-1">Atas Nama</label>
                     <input
-                      value={editingChannel.atasNama}
+                      maxLength={100} value={editingChannel.atasNama}
                       onChange={(e) => setEditingChannel({ ...editingChannel, atasNama: e.target.value })}
                       className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs"
                     />
                   </div>
                 )}
               </div>
-              <div>
+              )}
+              {(!online || editingChannel.id === 'ch-tunai') && <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1">Instruksi Pembayaran</label>
                 <input
-                  value={editingChannel.instruksi}
+                  maxLength={1000} value={editingChannel.instruksi}
                   onChange={(e) => setEditingChannel({ ...editingChannel, instruksi: e.target.value })}
                   className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs"
                 />
-              </div>
+              </div>}
               <div className="flex justify-end gap-2">
                 <OutlinedButton type="button" onClick={() => setEditingChannel(null)} className="h-8 px-3 text-xs">
                   Batal
                 </OutlinedButton>
-                <PrimaryButton type="submit" className="h-8 px-3 text-xs">
+                <PrimaryButton type="submit" disabled={saving} className="h-8 px-3 text-xs">
                   Simpan Pengaturan
                 </PrimaryButton>
               </div>
@@ -346,12 +363,18 @@ export default function PengaturanPembayaranPage() {
                     </td>
                     <td className="py-3 px-3 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-2">
-                        <OutlinedButton onClick={() => setEditingChannel(ch)} className="h-8 px-3 text-xs">
+                        <OutlinedButton disabled={saving} onClick={() => setEditingChannel(online && ch.id === 'ch-transfer' ? {
+                          ...ch, nama: settings.nama_bank ?? '', nomor: settings.no_rekening ?? '', atasNama: settings.atas_nama ?? '',
+                        } : ch)} className="h-8 px-3 text-xs">
                           Atur
                         </OutlinedButton>
-                        <OutlinedButton onClick={() => togglePaymentChannel(ch.id)} className="h-8 px-3 text-xs">
+                        <OutlinedButton disabled={saving} onClick={() => {
+                          setSaved(false);
+                          void save(() => togglePaymentChannel(ch.id));
+                        }} className="h-8 px-3 text-xs">
                           {ch.aktif ? 'Nonaktifkan' : 'Aktifkan'}
                         </OutlinedButton>
+                        {!online && (
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteCh(ch)}
@@ -359,6 +382,7 @@ export default function PengaturanPembayaranPage() {
                         >
                           Hapus
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -399,26 +423,20 @@ export default function PengaturanPembayaranPage() {
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">Biaya Registrasi Awal (Rp)</label>
                 <input
                   type="number"
-                  value={regFee}
+                  required disabled={saving} min={0} max={4294967295} value={regFee}
                   onChange={(e) => setRegFee(e.target.value)}
                   className="w-full h-10 px-3.5 rounded-lg bg-white border border-zinc-200 text-sm text-zinc-950 focus:outline-none focus:border-zinc-950 tabular-nums"
                 />
                 <p className="text-[11px] text-zinc-400 mt-1">{formatCurrency(Number(regFee) || 0)}</p>
               </div>
               <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">Berlaku Mulai Tanggal</label>
-                <input
-                  type="date"
-                  value={effectiveDate}
-                  onChange={(e) => setEffectiveDate(e.target.value)}
-                  className="w-full h-10 px-3.5 rounded-lg bg-white border border-zinc-200 text-sm text-zinc-950 focus:outline-none focus:border-zinc-950"
-                />
+                <p className="text-xs text-zinc-600 mt-6">Tarif berlaku untuk tagihan baru setelah disimpan. Tagihan yang sudah terbit tetap memakai harga sebelumnya.</p>
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">WhatsApp Admin Resmi</label>
                 <input
                   type="text"
-                  value={waAdmin}
+                  disabled={saving} value={waAdmin}
                   onChange={(e) => setWaAdmin(e.target.value)}
                   className="w-full h-10 px-3.5 rounded-lg bg-white border border-zinc-200 text-sm text-zinc-950 focus:outline-none focus:border-zinc-950 font-mono"
                 />
@@ -467,28 +485,28 @@ export default function PengaturanPembayaranPage() {
                 </OutlinedButton>
                 <PrimaryButton
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (!newPkgNama.trim() || !newPkgHarga.trim()) return;
-                    const created: MasterPackageItem = {
-                      id: `pkg-${Date.now()}`,
-                      nama: newPkgNama.trim(),
-                      frekuensi: newPkgFrek.trim() || 'Fleksibel',
-                      harga: newPkgHarga.trim(),
-                      aktif: true,
-                    };
-                    persistPackages([...packages, created]);
-                    addActivityLog({
-                      admin_name: user?.name ?? 'Super Admin',
-                      activity_type: 'Tambah Paket Baru',
-                      target: created.nama,
-                      detail: `Menambahkan paket ${created.nama} (${formatCurrency(Number(created.harga) || 0)})`,
-                      status: 'berhasil',
-                    });
-                    setNewPkgNama('');
-                    setNewPkgFrek('');
-                    setNewPkgHarga('');
-                    setShowAddPkg(false);
-                    setPkgError('');
+                    const nama = newPkgNama.trim();
+                    const frekuensi = newPkgFrek.trim() || 'Fleksibel';
+                    const harga = Math.max(0, Number(newPkgHarga) || 0);
+                    try {
+                      await addPackage({ nama, frekuensi, harga });
+                      addActivityLog({
+                        admin_name: user?.name ?? 'Super Admin',
+                        activity_type: 'Tambah Paket Baru',
+                        target: nama,
+                        detail: `Menambahkan paket ${nama} (${formatCurrency(harga)})`,
+                        status: 'berhasil',
+                      });
+                      setNewPkgNama('');
+                      setNewPkgFrek('');
+                      setNewPkgHarga('');
+                      setShowAddPkg(false);
+                      setPkgError('');
+                    } catch (err) {
+                      setPkgError(err instanceof Error ? err.message : 'Gagal menambahkan paket.');
+                    }
                   }}
                   className="h-9 px-4 text-xs"
                 >
@@ -534,15 +552,20 @@ export default function PengaturanPembayaranPage() {
                 </OutlinedButton>
                 <PrimaryButton
                   type="button"
-                  onClick={() => {
-                    const prev = packages.find((p) => p.id === editingPkg.id);
-                    const next = packages.map((p) => (p.id === editingPkg.id ? editingPkg : p));
-                    persistPackages(next);
+                  onClick={async () => {
+                    const prev = monthlyPackages.find((p) => p.id === editingPkg.id);
+                    const harga = Math.max(0, Number(editingPkg.harga) || 0);
+                    if (!await save(() => savePackage(editingPkg.id, {
+                      nama: editingPkg.nama.trim(),
+                      frekuensi: editingPkg.frekuensi.trim() || null,
+                      harga,
+                      aktif: editingPkg.aktif,
+                    }))) return;
                     addActivityLog({
                       admin_name: user?.name ?? 'Super Admin',
                       activity_type: 'Ubah Tarif Paket',
                       target: editingPkg.nama,
-                      detail: `Paket "${prev?.nama ?? editingPkg.nama}" (${formatCurrency(Number(prev?.harga) || 0)}) → "${editingPkg.nama}" (${formatCurrency(Number(editingPkg.harga) || 0)})`,
+                      detail: `Paket "${prev?.nama ?? editingPkg.nama}" (${formatCurrency(prev?.harga ?? 0)}) → "${editingPkg.nama}" (${formatCurrency(harga)})`,
                       status: 'berhasil',
                     });
                     setEditingPkg(null);
@@ -573,12 +596,12 @@ export default function PengaturanPembayaranPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
-                {packages.map((pkg) => (
+                {monthlyPackages.map((pkg) => (
                   <tr key={pkg.id}>
                     <td className="py-3 px-3 font-medium text-zinc-950 whitespace-nowrap">{pkg.nama}</td>
-                    <td className="py-3 px-3 text-xs text-zinc-600 whitespace-nowrap">{pkg.frekuensi}</td>
+                    <td className="py-3 px-3 text-xs text-zinc-600 whitespace-nowrap">{pkg.frekuensi || '—'}</td>
                     <td className="py-3 px-3 font-semibold text-zinc-950 tabular-nums whitespace-nowrap">
-                      {formatCurrency(Number(pkg.harga) || 0)}
+                      {formatCurrency(pkg.harga)}
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap">
                       <span
@@ -594,20 +617,31 @@ export default function PengaturanPembayaranPage() {
                     </td>
                     <td className="py-3 px-3 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-2">
-                        <OutlinedButton type="button" onClick={() => setEditingPkg(pkg)} className="h-8 px-3 text-xs">
+                        <OutlinedButton
+                          type="button"
+                          onClick={() =>
+                            setEditingPkg({
+                              id: pkg.id,
+                              nama: pkg.nama,
+                              frekuensi: pkg.frekuensi ?? '',
+                              harga: String(pkg.harga),
+                              aktif: pkg.aktif,
+                            })
+                          }
+                          className="h-8 px-3 text-xs"
+                        >
                           Atur
                         </OutlinedButton>
                         <OutlinedButton
                           type="button"
-                          onClick={() => {
-                            const activeCount = packages.filter((p) => p.aktif).length;
+                          onClick={async () => {
+                            const activeCount = monthlyPackages.filter((p) => p.aktif).length;
                             if (pkg.aktif && activeCount <= 1) {
                               setPkgError('Minimal harus ada 1 paket aktif yang tersedia.');
                               return;
                             }
                             setPkgError('');
-                            const next = packages.map((p) => (p.id === pkg.id ? { ...p, aktif: !p.aktif } : p));
-                            persistPackages(next);
+                            await save(() => savePackage(pkg.id, { aktif: !pkg.aktif }));
                           }}
                           className="h-8 px-3 text-xs"
                         >
@@ -616,7 +650,7 @@ export default function PengaturanPembayaranPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (packages.length <= 1) {
+                            if (monthlyPackages.length <= 1) {
                               setPkgError('Minimal harus tersisa 1 paket latihan.');
                               return;
                             }
@@ -636,7 +670,7 @@ export default function PengaturanPembayaranPage() {
           </div>
 
           <div className="flex justify-end">
-            <PrimaryButton type="submit">Simpan Pengaturan Umum</PrimaryButton>
+            <PrimaryButton type="submit" disabled={saving || (feeDraft === null && waDraft === null)}>Simpan Pengaturan Umum</PrimaryButton>
           </div>
         </form>
       </div>
@@ -664,17 +698,21 @@ export default function PengaturanPembayaranPage() {
         title="Hapus Paket Latihan"
         message={`Yakin ingin menghapus "${confirmDeletePkg?.nama}" (${formatCurrency(Number(confirmDeletePkg?.harga) || 0)}) dari daftar paket?`}
         confirmLabel="Ya, Hapus"
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!confirmDeletePkg) return;
-          const next = packages.filter((p) => p.id !== confirmDeletePkg.id);
-          persistPackages(next);
-          addActivityLog({
-            admin_name: user?.name ?? 'Super Admin',
-            activity_type: 'Hapus Paket Latihan',
-            target: confirmDeletePkg.nama,
-            detail: `Menghapus paket "${confirmDeletePkg.nama}" (${formatCurrency(Number(confirmDeletePkg.harga) || 0)})`,
-            status: 'berhasil',
-          });
+          try {
+            await deletePackage(confirmDeletePkg.id);
+            addActivityLog({
+              admin_name: user?.name ?? 'Super Admin',
+              activity_type: 'Hapus Paket Latihan',
+              target: confirmDeletePkg.nama,
+              detail: `Menghapus paket "${confirmDeletePkg.nama}" (${formatCurrency(confirmDeletePkg.harga)})`,
+              status: 'berhasil',
+            });
+            setPkgError('');
+          } catch (err) {
+            setPkgError(err instanceof Error ? err.message : 'Gagal menghapus paket.');
+          }
           setConfirmDeletePkg(null);
         }}
         onCancel={() => setConfirmDeletePkg(null)}

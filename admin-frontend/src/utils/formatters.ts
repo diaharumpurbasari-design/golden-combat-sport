@@ -42,12 +42,14 @@ export function formatRealtimeClock(date: Date): string {
 
 export function formatSchedule(schedule?: string): string {
   switch (schedule) {
+    case 'belum_ditentukan':
+      return 'Belum ditentukan';
     case 'sabtu':
-      return 'Sabtu (Pagi), 07.30–09.30 WIB';
+      return 'Sabtu';
     case 'kamis':
-      return 'Kamis (Sore), 16.30–18.00 WIB';
+      return 'Kamis';
     case 'sabtu_kamis':
-      return 'Kamis (Sore) & Sabtu (Pagi)';
+      return 'Kamis & Sabtu';
     default:
       return schedule || '—';
   }

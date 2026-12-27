@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Admin\BuktiPembayaranController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\JadwalController as AdminJadwalController;
 use App\Http\Controllers\Admin\LogController;
@@ -42,22 +43,23 @@ Route::get('/pelatih/{pelatih:slug}', [PelatihController::class, 'show'])->name(
 
 // Kontak
 Route::get('/contact', [ContactController::class, 'index'])->name('contact');
-Route::post('/contact', [ContactController::class, 'store'])->middleware('throttle:10,1')->name('contact.store');
+Route::post('/contact', [ContactController::class, 'store'])->middleware('throttle:10,1,contact')->name('contact.store');
 Route::get('/contact/terkirim', [ContactController::class, 'sent'])->name('contact.sent');
 
 // Pendaftaran (form 3 langkah)
 Route::get('/register', [RegistrationController::class, 'create'])->name('register');
-Route::post('/register', [RegistrationController::class, 'store'])->middleware('throttle:10,1')->name('register.store');
-Route::get('/register/sukses/{pendaftar:token}', [RegistrationController::class, 'success'])->name('register.success');
+Route::post('/register', [RegistrationController::class, 'store'])->middleware('throttle:form-publik')->name('register.store');
+Route::get('/register/sukses/{pendaftar:token}', [RegistrationController::class, 'success'])->middleware('throttle:60,1,public-token')->name('register.success');
 
 // Pembayaran & invoice (diakses lewat token rahasia)
-Route::get('/pembayaran/{pendaftar:token}', [PembayaranController::class, 'show'])->name('pembayaran.show');
-Route::post('/pembayaran/{pendaftar:token}', [PembayaranController::class, 'store'])->middleware('throttle:10,1')->name('pembayaran.store');
-Route::get('/invoice/{pendaftar:token}', [InvoiceController::class, 'show'])->name('invoice.show');
+Route::get('/pembayaran/{pendaftar:token}', [PembayaranController::class, 'show'])->middleware('throttle:60,1,public-token')->name('pembayaran.show');
+Route::post('/pembayaran/{pendaftar:token}', [PembayaranController::class, 'store'])->middleware('throttle:form-publik')->name('pembayaran.store');
+Route::get('/invoice/{pendaftar:token}', [InvoiceController::class, 'show'])->middleware('throttle:60,1,public-token')->name('invoice.show');
+Route::get('/struk-pembayaran/{pembayaran}', [InvoiceController::class, 'struk'])->middleware(['signed', 'throttle:60,1,public-token'])->name('invoice.struk');
 
 // Cek status pendaftaran & perpanjangan paket
-Route::get('/cek-status', [CekStatusController::class, 'index'])->middleware('throttle:30,1')->name('cek-status');
-Route::post('/cek-status/perpanjang', [CekStatusController::class, 'perpanjang'])->middleware('throttle:10,1')->name('cek-status.perpanjang');
+Route::match(['get', 'post'], '/cek-status', [CekStatusController::class, 'index'])->middleware('throttle:30,1,cek-status')->name('cek-status');
+Route::post('/cek-status/perpanjang', [CekStatusController::class, 'perpanjang'])->middleware('throttle:form-publik')->name('cek-status.perpanjang');
 Route::get('/public-stats', function () {
     return response()->json([
         'siswa_aktif'     => \App\Models\Pendaftar::where('status', 'Aktif')->count(),
@@ -65,7 +67,7 @@ Route::get('/public-stats', function () {
         'anggota_reguler' => \App\Models\Pendaftar::where('tipe', 'reguler')->count(),
         'total_pendaftar' => \App\Models\Pendaftar::count(),
     ]);
-})->name('public-stats');
+})->middleware('throttle:60,1,public-stats')->name('public-stats');
 
 /*
 |--------------------------------------------------------------------------
@@ -74,7 +76,7 @@ Route::get('/public-stats', function () {
 */
 Route::middleware('guest')->group(function () {
     Route::get('/admin/login', [AuthController::class, 'showLogin'])->name('login');
-    Route::post('/admin/login', [AuthController::class, 'login'])->middleware('throttle:10,1')->name('login.process');
+    Route::post('/admin/login', [AuthController::class, 'login'])->middleware('throttle:10,1,admin-login')->name('login.process');
 });
 Route::post('/admin/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout');
 
@@ -100,6 +102,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         // Pembayaran
         Route::get('/pembayaran', [AdminPembayaranController::class, 'index'])->name('pembayaran.index');
         Route::get('/pembayaran/catat', [AdminPembayaranController::class, 'create'])->name('pembayaran.create');
+        Route::get('/pembayaran/{pembayaran}/bukti', BuktiPembayaranController::class)
+            ->whereNumber('pembayaran')->name('pembayaran.bukti');
         Route::post('/pembayaran', [AdminPembayaranController::class, 'store'])->name('pembayaran.store');
         Route::patch('/pembayaran/{pembayaran}/konfirmasi', [AdminPembayaranController::class, 'konfirmasi'])->name('pembayaran.konfirmasi');
         Route::patch('/pembayaran/{pembayaran}/tolak', [AdminPembayaranController::class, 'tolak'])->name('pembayaran.tolak');

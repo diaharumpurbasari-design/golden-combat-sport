@@ -11,7 +11,7 @@
         <p class="muted mt-3 mb-4" style="font-size:.92rem">{{ $isTrial ? 'Isi data anak, orang tua/wali, dan jadwal latihan gratis (maksimal 3x pertemuan). Nomor pendaftaran langsung terbit setelah dikirim.' : 'Isi data anak, orang tua/wali, dan paket latihan di bawah ini. Tagihan otomatis terbit dan hanya pembayaran yang perlu diverifikasi admin.' }}</p>
 
         @if ($errors->any())
-            <x-alert type="danger">Ada {{ $errors->count() }} isian yang perlu diperbaiki. Periksa kolom yang ditandai merah.</x-alert>
+            <x-alert type="danger">{{ $errors->first() }}</x-alert>
         @endif
         @if (session('error'))
             <x-alert type="danger">{{ session('error') }}</x-alert>
@@ -26,7 +26,7 @@
                 <div class="s" data-step-tab><span class="n">3</span><span class="t">Program</span></div>
             </div>
 
-            <form id="regForm" method="POST" action="{{ route('register.store') }}" novalidate data-registrasi="{{ $registrasi->harga ?? 0 }}">
+            <form id="regForm" method="POST" action="{{ route('register.store') }}" novalidate data-once data-registrasi="{{ $registrasi->harga ?? 0 }}">
                 @csrf
                 <input type="hidden" name="tipe" value="{{ $isTrial ? 'free_trial' : 'reguler' }}">
 
@@ -65,12 +65,7 @@
                         <div class="col-md-6"><x-form-input name="kota" label="Kabupaten/Kota" :required="true" placeholder="Kabupaten/Kota" /></div>
                         <div class="col-md-6 mb-3">
                             <label for="provinsi" class="form-label">Provinsi <span class="req">*</span></label>
-                            <select name="provinsi" id="provinsi" class="form-select @error('provinsi') is-invalid @enderror" required>
-                                <option value="">Pilih provinsi</option>
-                                @foreach ($provinsiList as $prov)
-                                    <option value="{{ $prov }}" @selected(old('provinsi') === $prov)>{{ $prov }}</option>
-                                @endforeach
-                            </select>
+                            <input type="text" name="provinsi" id="provinsi" value="{{ old('provinsi') }}" class="form-control @error('provinsi') is-invalid @enderror" placeholder="Ketik nama provinsi (contoh: DKI Jakarta)" required autocomplete="off">
                             @error('provinsi')<div class="invalid-feedback">{{ $message }}</div>@enderror
                         </div>
                         <div class="col-md-4"><x-form-input name="kode_pos" label="Kode Pos" :required="true" placeholder="12345" maxlength="5" inputmode="numeric" hint="5 digit angka" /></div>
@@ -104,23 +99,37 @@
                 <div class="form-step">
                     <h2 class="step-title"><span class="n">03</span> Program dan Persetujuan</h2>
 
-                    <div class="mb-4">
-                        <label class="form-label">Pilih Program <span class="req">*</span></label>
-                        <div class="opt-grid @error('program_id') is-invalid @enderror">
-                            @foreach ($programs as $program)
-                                <label class="opt {{ $program->isAktif() ? '' : 'disabled' }}">
-                                    <input type="radio" name="program_id" value="{{ $program->id }}" data-nama="{{ $program->nama }}"
-                                        @disabled(! $program->isAktif()) required
-                                        @checked((int) old('program_id', $programDipilih?->id) === $program->id && $program->isAktif())>
-                                    <span class="box">
-                                        <strong>{{ $program->nama }}</strong>
-                                        @if ($program->isAktif())<small>Tersedia</small>@else<span class="tagsm">Segera hadir</span>@endif
-                                    </span>
-                                </label>
-                            @endforeach
+                    @php($activePrograms = $programs->filter(fn ($p) => $p->isAktif())->values())
+                    @if ($activePrograms->count() <= 1 && $activePrograms->isNotEmpty())
+                        @php($onlyProgram = $activePrograms->first())
+                        <input type="hidden" name="program_id" value="{{ $onlyProgram->id }}" data-nama="{{ $onlyProgram->nama }}">
+                        <div class="mb-4">
+                            <label class="form-label d-block mb-1">Program Latihan</label>
+                            <div class="d-inline-flex align-items-center gap-2 px-3 py-2 rounded-pill" style="background:#fffbeb;border:1.5px solid #facc15;font-weight:700;font-size:.9rem;color:#111">
+                                <span style="width:8px;height:8px;border-radius:999px;background:#16a34a;display:inline-block"></span>
+                                {{ $onlyProgram->nama }}
+                                <span class="badge rounded-pill" style="background:#111;color:#facc15;font-size:.68rem;font-weight:600;padding:.25em .6em">Aktif</span>
+                            </div>
                         </div>
-                        @error('program_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                    </div>
+                    @else
+                        <div class="mb-4">
+                            <label class="form-label">Pilih Program <span class="req">*</span></label>
+                            <div class="opt-grid @error('program_id') is-invalid @enderror">
+                                @foreach ($activePrograms as $program)
+                                    <label class="opt">
+                                        <input type="radio" name="program_id" value="{{ $program->id }}" data-nama="{{ $program->nama }}"
+                                            required
+                                            @checked((int) old('program_id', $programDipilih?->id) === $program->id)>
+                                        <span class="box">
+                                            <strong>{{ $program->nama }}</strong>
+                                            <small>Tersedia</small>
+                                        </span>
+                                    </label>
+                                @endforeach
+                            </div>
+                            @error('program_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                        </div>
+                    @endif
 
                     @unless ($isTrial)
                         <div class="mb-4">
@@ -128,7 +137,7 @@
                             <div class="opt-grid @error('paket') is-invalid @enderror" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
                                 @foreach ($paketList as $paket)
                                     <label class="opt">
-                                        <input type="radio" name="paket" value="{{ $paket->kode }}" data-nama="{{ $paket->nama }}" data-harga="{{ $paket->harga }}" data-kali="{{ preg_match('/\d+/', (string) ($paket->frekuensi ?: $paket->deskripsi), $mm) ? (int) $mm[0] : 1 }}" required
+                                        <input type="radio" name="paket" value="{{ $paket->kode }}" data-nama="{{ $paket->nama }}" data-harga="{{ $paket->harga }}" data-kali="{{ $paket->duaSesi() ? 2 : 1 }}" required
                                             @checked(old('paket', $paketDipilih?->kode) === $paket->kode)>
                                         <span class="box">
                                             <strong>{{ $paket->nama }} — {{ \App\Helpers\Gcs::rupiah($paket->harga) }}/bln</strong>
@@ -147,9 +156,10 @@
                         <div class="mb-4" data-sesi-wrap>
                             <label for="jadwal_id" class="form-label">Sesi latihan yang diinginkan <span class="muted fw-normal">(opsional)</span></label>
                             <select name="jadwal_id" id="jadwal_id" class="form-select @error('jadwal_id') is-invalid @enderror">
-                                <option value="">Admin yang menentukan</option>
+                                <option value="">Pilih sesi latihan</option>
                                 @foreach ($jadwalList as $j)
-                                    <option value="{{ $j->id }}" @selected((int) old('jadwal_id') === $j->id)>{{ $j->hari }}, {{ $j->rentang }}</option>
+                                    @php($sisa = $j->kuota === null ? null : max(0, $j->kuota - $j->reservasi_count))
+                                    <option value="{{ $j->id }}" @disabled($sisa === 0) @selected($sisa !== 0 && (int) old('jadwal_id') === $j->id)>{{ $j->hari }}, {{ $j->rentang }}{{ $sisa === null ? '' : ($sisa ? " · Sisa $sisa tempat" : ' · Penuh') }}</option>
                                 @endforeach
                             </select>
                             @error('jadwal_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
@@ -166,8 +176,8 @@
                     @endunless
 
                     <div class="form-check mb-2">
-                        <input class="form-check-input @error('setuju') is-invalid @enderror" type="checkbox" name="setuju" id="setuju" value="1" required @checked(old('setuju'))>
-                        <label class="form-check-label" for="setuju" style="font-size:.84rem">Saya mengonfirmasi bahwa saya adalah orang tua/wali dari anak yang didaftarkan di Golden Combat Sports dan menyetujui data ini dipakai untuk keperluan pendaftaran. <span class="req">*</span></label>
+                        <input class="form-check-input @error('setuju') is-invalid @enderror" type="checkbox" name="setuju" id="setuju" value="1" required @checked(old('setuju')) style="border:1.5px solid #52525b">
+                        <label class="form-check-label" for="setuju" style="font-size:.84rem">Saya mengonfirmasi bahwa saya adalah orang tua/wali dari anak yang didaftarkan di Golden Combat Sport dan menyetujui data ini dipakai untuk keperluan pendaftaran. <span style="color:#dc2626;font-weight:700">* (Wajib dicentang)</span></label>
                         @error('setuju')<div class="invalid-feedback">{{ $message }}</div>@enderror
                     </div>
 
@@ -187,7 +197,7 @@
 
     const dobInput = form.querySelector('input[name="tanggal_lahir"]');
     const ageBox = document.getElementById('agePreview');
-    const DRAFT_KEY = 'gcs_register_draft_v1';
+    const DRAFT_KEY = 'gcs_register_{{ $isTrial ? 'free_trial' : 'reguler' }}';
 
     function updateAge() {
         if (!dobInput || !ageBox) return;
@@ -222,13 +232,13 @@
                     data[el.name] = el.value;
                 }
             });
-            localStorage.setItem(DRAFT_KEY, JSON.stringify(data));
+            sessionStorage.setItem(DRAFT_KEY, JSON.stringify(data));
         } catch (e) {}
     }
 
     function restoreDraft() {
         try {
-            const raw = localStorage.getItem(DRAFT_KEY);
+            const raw = sessionStorage.getItem(DRAFT_KEY);
             if (!raw) return;
             const data = JSON.parse(raw);
             Object.entries(data).forEach(([name, val]) => {
@@ -239,6 +249,8 @@
                     els.forEach(r => { if (r.value === String(val) && !r.disabled) r.checked = true; });
                 } else if (first.type === 'checkbox') {
                     first.checked = Boolean(val);
+                } else if (first.tagName === 'SELECT' && !first.value) {
+                    if (Array.from(first.options).some(o => !o.disabled && o.value === val)) first.value = val;
                 } else if (!first.value) {
                     first.value = val;
                 }
@@ -246,14 +258,14 @@
         } catch (e) {}
     }
 
-    restoreDraft();
+    @unless (session()->hasOldInput())
+        restoreDraft();
+    @endunless
     updateAge();
     if (dobInput) dobInput.addEventListener('change', updateAge);
     form.addEventListener('input', saveDraft);
     form.addEventListener('change', saveDraft);
-    form.addEventListener('submit', function () {
-        try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
-    });
+    form.addEventListener('submit', saveDraft);
 })();
 </script>
 @endsection

@@ -22,7 +22,7 @@
                     <td class="text-end text-nowrap">
                         <a href="{{ route('admin.pengguna.edit', $u) }}" class="btn btn-sm btn-outline-dark"><i class="bi bi-pencil"></i> Ubah</a>
                         @if ($u->id !== auth()->id())
-                            <form method="POST" action="{{ route('admin.pengguna.destroy', $u) }}" class="d-inline" onsubmit="return confirm('Hapus pengguna {{ $u->name }}?')">@csrf @method('DELETE')<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
+                            <form method="POST" action="{{ route('admin.pengguna.destroy', $u) }}" class="d-inline" data-confirm="Hapus pengguna {{ $u->name }}?" onsubmit="return confirm(this.dataset.confirm)">@csrf @method('DELETE')<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
                         @endif
                     </td>
                 </tr>

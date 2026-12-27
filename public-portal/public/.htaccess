@@ -5,6 +5,9 @@
 
     RewriteEngine On
 
+    # Bukti lama juga harus dibuka melalui panel yang memeriksa hak akses.
+    RewriteRule ^uploads/bukti(?:/|$) - [F,L,NC]
+
     # Handle Authorization Header
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

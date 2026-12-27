@@ -10,18 +10,28 @@ import type { PaymentMethod, PaymentType } from '../types';
 import { formatCurrency, formatDateTime, formatPackage, formatSchedule } from '../utils/formatters';
 import { triggerReceiptPrint } from '../utils/printReceipt';
 
+import { jakartaDate } from '../utils/calendar';
+
 type DurasiOption = 1 | 3 | 6 | 12;
 
 export default function CatatPembayaranPage() {
   const navigate = useNavigate();
   const { user, addActivityLog } = useAuth();
-  const { registrations, payments, paymentChannels, addPayment } = useData();
+  const {
+    registrations,
+    payments,
+    paymentChannels,
+    settings,
+    packagePrice,
+    createPayment,
+  } = useData();
   const [searchParams] = useSearchParams();
-  const initialRegId = searchParams.get('registrationId') ?? registrations[0]?.id ?? '1';
+  const initialRegId = searchParams.get('registrationId') ?? registrations[0]?.id ?? '';
 
   const activeChannels = paymentChannels.filter((c) => c.aktif);
 
-  const [selectedRegId, setSelectedRegId] = useState(initialRegId);
+  const [chosenId, setSelectedRegId] = useState(initialRegId);
+  const selectedRegId = chosenId || initialRegId;
   const [studentQuery, setStudentQuery] = useState('');
   const filteredRegistrations = registrations.filter((r) => {
     const q = studentQuery.trim().toLowerCase();
@@ -32,46 +42,102 @@ export default function CatatPembayaranPage() {
       r.parent_whatsapp.includes(q)
     );
   });
-  const reg = registrations.find((r) => r.id === selectedRegId) ?? registrations[0];
+  const reg = registrations.find((r) => r.id === selectedRegId);
 
-  const hasPaidRegistration = payments.some(
+  const hasPaidRegistration = reg?.has_paid_registration || payments.some(
     (p) => p.registration_id === reg?.id && p.status === 'terkonfirmasi'
   );
 
-  const [durasiBulan, setDurasiBulan] = useState<DurasiOption>(1);
+  const [durasiBulan, setDurasiBulan] = useState<DurasiOption | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState(activeChannels[0]?.id ?? 'ch-1');
-  const [beasiswaPct, setBeasiswaPct] = useState<'0' | '50' | '100'>('0');
+  const [beasiswaPct, setBeasiswaPct] = useState<'invoice' | '0' | '50' | '100'>('invoice');
   const [alasanDiskon, setAlasanDiskon] = useState('');
   const [catatan, setCatatan] = useState('');
   const [proofHistory, setProofHistory] = useState<ProofLogEntry[]>([]);
+  const [proofFiles, setProofFiles] = useState<{ file: File; note?: string }[]>([]);
   const [previewPhoto, setPreviewPhoto] = useState<ProofLogEntry | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedBill, setConfirmedBill] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [createdPayment, setCreatedPayment] = useState<ExtendedPayment | null>(null);
 
   const selectedChannel =
     activeChannels.find((c) => c.id === selectedChannelId) ?? activeChannels[0];
   const isTunai = selectedChannel?.kategori === 'Tunai';
 
-  const handleSelectStudent = (newId: string) => {
-    setSelectedRegId(newId);
-    setDurasiBulan(1);
+  const clearProof = () => {
+    proofHistory.forEach((proof) => URL.revokeObjectURL(proof.previewUrl));
+    setProofHistory([]);
+    setProofFiles([]);
+    setPreviewPhoto(null);
+    setConfirmedBill('');
   };
 
-  const includeRegistrasi = !hasPaidRegistration;
-  const jumlahBulan = durasiBulan;
+  const handleSelectStudent = (newId: string) => {
+    if (newId === selectedRegId) return;
+    setSelectedRegId(newId);
+    setDurasiBulan(null);
+    setBeasiswaPct('invoice');
+    setAlasanDiskon('');
+    setCatatan('');
+    setErrorMsg('');
+    clearProof();
+  };
 
-  const registrasi = includeRegistrasi ? 150000 : 0;
-  const iuranPerBulan = reg.package === 'paket_1' ? 150000 : 250000;
-  const subtotalIuran = iuranPerBulan * jumlahBulan;
-  const diskonNum = Math.round((subtotalIuran * Number(beasiswaPct)) / 100);
+  if (!reg) {
+    return (
+      <AppLayout
+        title="Catat Pembayaran"
+        breadcrumbs={[
+          { label: 'Dashboard', to: '/dashboard' },
+          { label: 'Daftar Pembayaran', to: '/pembayaran' },
+          { label: 'Catat Pembayaran' },
+        ]}
+      >
+        <div className="bg-white border border-zinc-200 rounded-xl p-8 text-center space-y-3 max-w-lg mx-auto">
+          <h2 className="text-base font-semibold text-zinc-950">{selectedRegId ? 'Data siswa tidak tersedia' : 'Belum ada data siswa'}</h2>
+          <p className="text-xs text-zinc-600 leading-relaxed">
+            Buka Data Pendaftar untuk memilih siswa reguler yang akan dibayar.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2 pt-2">
+            <OutlinedButton onClick={() => navigate('/pembayaran')} className="h-9 px-3.5 text-xs">
+              Kembali ke Pembayaran
+            </OutlinedButton>
+            <PrimaryButton onClick={() => navigate('/data-pendaftar')} className="h-9 px-4 text-xs">
+              Buka Data Pendaftar
+            </PrimaryButton>
+          </div>
+        </div>
+      </AppLayout>
+    );
+  }
+
+  const invoice = reg.open_invoice;
+  const includeRegistrasi = invoice ? !invoice.renewal : !hasPaidRegistration;
+  const jumlahBulan = invoice?.renewal ? invoice.duration_months : durasiBulan ?? invoice?.duration_months ?? 1;
+  const sameInvoice = invoice?.duration_months === jumlahBulan;
+  const biayaRegistrasi = sameInvoice ? invoice.registration_fee : settings.biaya_registrasi;
+  const registrasi = includeRegistrasi ? biayaRegistrasi : 0;
+  const subtotalIuran = sameInvoice ? invoice.tuition : packagePrice(reg.package_code ?? reg.package) * jumlahBulan;
+  const savedDiscount = sameInvoice ? invoice.discount_amount : 0;
+  const diskonNum = beasiswaPct === 'invoice' ? savedDiscount : Math.round(subtotalIuran * Number(beasiswaPct) / 100);
   const totalTagihan = Math.max(0, registrasi + subtotalIuran - diskonNum);
+
+  const bill = [reg.id, reg.last_invoice_id, invoice?.id, jumlahBulan, totalTagihan, diskonNum, selectedChannel?.id].join('/');
+  const confirmed = confirmedBill === bill;
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMsg('');
+    e.target.value = '';
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('Setiap bukti pembayaran maksimal 5 MB.');
+      return;
+    }
+    const note = isTunai ? 'Foto struk / kwitansi tunai' : 'Foto bukti transfer';
     const previewUrl = URL.createObjectURL(file);
+    setProofFiles((prev) => [...prev, { file, note }]);
     setProofHistory((prev) => [
       ...prev,
       {
@@ -81,12 +147,17 @@ export default function CatatPembayaranPage() {
         previewUrl,
         uploadedAt: new Date().toISOString(),
         uploadedBy: user?.name ?? 'Admin',
-        note: isTunai ? 'Foto struk / kwitansi tunai' : 'Foto bukti transfer',
+        note,
       },
     ]);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (isSaving) return;
+    if (!selectedChannel || !filteredRegistrations.some((item) => item.id === selectedRegId)) {
+      setErrorMsg('Pilih siswa dan metode pembayaran yang tersedia.');
+      return;
+    }
     if (isTunai && proofHistory.length === 0) {
       setErrorMsg(
         'Untuk pembayaran tunai, admin wajib mengunggah foto struk atau kwitansi terlebih dahulu agar data tetap jujur dan aman.'
@@ -98,35 +169,51 @@ export default function CatatPembayaranPage() {
       return;
     }
     setErrorMsg('');
+    setIsSaving(true);
 
     const mappedMethod: PaymentMethod = isTunai ? 'tunai' : 'transfer_manual';
     const mappedType: PaymentType = includeRegistrasi
       ? 'registrasi_iuran_pertama'
       : 'iuran_bulan_berikutnya';
 
-    const created = addPayment({
-      registration_id: reg.id,
-      payment_type: mappedType,
-      method: mappedMethod,
-      amount: totalTagihan,
-      payment_date: new Date().toISOString().slice(0, 10),
-      status: 'menunggu_konfirmasi',
-      admin_note: catatan.trim() || undefined,
-      recorded_by: user?.name ?? 'Admin',
-      duration_months: jumlahBulan,
-      discount_amount: diskonNum,
-      discount_reason: alasanDiskon.trim() || undefined,
-      upload_logs: proofHistory,
-    });
+    try {
+      const created = await createPayment(
+        {
+          registration_id: reg.id,
+          invoice_id: invoice?.id,
+          last_invoice_id: reg.last_invoice_id,
+          payment_type: mappedType,
+          method: mappedMethod,
+          amount: totalTagihan,
+          payment_date: jakartaDate(),
+          status: 'menunggu_konfirmasi',
+          admin_note: catatan.trim() || undefined,
+          recorded_by: user?.name ?? 'Admin',
+          duration_months: jumlahBulan,
+          discount_amount: diskonNum,
+          discount_reason: alasanDiskon.trim() || undefined,
+          upload_logs: proofHistory,
+        },
+        proofFiles
+      );
 
-    addActivityLog({
-      admin_name: user?.name ?? 'Admin',
-      activity_type: 'Catat Pembayaran',
-      target: created.payment_number,
-      detail: `Mencatat pembayaran ${selectedChannel?.nama ?? 'Tunai'} ${formatCurrency(totalTagihan)} (${jumlahBulan} bulan) untuk ${reg.child_name} — menunggu verifikasi`,
-      status: 'menunggu_konfirmasi',
-    });
-    setCreatedPayment(created);
+      addActivityLog({
+        admin_name: user?.name ?? 'Admin',
+        activity_type: 'Catat Pembayaran',
+        target: created.payment_number,
+        detail: `Mencatat pembayaran ${selectedChannel?.nama ?? 'Tunai'} ${formatCurrency(totalTagihan)} (${jumlahBulan} bulan) untuk ${reg.child_name} — menunggu verifikasi`,
+        status: 'menunggu_konfirmasi',
+      });
+      setCreatedPayment(created);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Gagal menyimpan pembayaran: ${err.message}`
+          : 'Gagal menyimpan pembayaran ke server. Pastikan Laravel & MySQL sedang aktif.'
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -198,7 +285,7 @@ export default function CatatPembayaranPage() {
               </div>
               <div>
                 <p className="text-zinc-500">Jadwal</p>
-                <p className="text-zinc-800 mt-0.5">{formatSchedule(reg.schedule)}</p>
+                <p className="text-zinc-800 mt-0.5">{reg.schedule_label ?? formatSchedule(reg.schedule)}</p>
               </div>
             </div>
           </div>
@@ -224,6 +311,7 @@ export default function CatatPembayaranPage() {
                     return !q || r.child_name.toLowerCase().includes(q) || r.registration_number.toLowerCase().includes(q) || r.parent_whatsapp.includes(q);
                   });
                   if (firstMatch) handleSelectStudent(firstMatch.id);
+                  else setConfirmedBill('');
                 }}
                 placeholder="Ketik nama siswa, nomor pendaftaran (GCS-...), atau WA..."
                 className="w-full h-9 px-3 mb-2 rounded-lg bg-zinc-50 border border-zinc-200 text-xs text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-950"
@@ -237,7 +325,7 @@ export default function CatatPembayaranPage() {
                   <option value={selectedRegId}>Tidak ada siswa yang cocok</option>
                 ) : (
                   filteredRegistrations.map((r) => {
-                    const paid = payments.some((p) => p.registration_id === r.id && p.status === 'terkonfirmasi');
+                    const paid = r.has_paid_registration || payments.some((p) => p.registration_id === r.id && p.status === 'terkonfirmasi');
                     return (
                       <option key={r.id} value={r.id}>
                         {r.registration_number} — {r.child_name} ({paid ? 'Perpanjangan' : 'Tagihan Baru'} · {r.source === 'walk_in' ? 'Di Tempat' : 'Online'})
@@ -252,13 +340,14 @@ export default function CatatPembayaranPage() {
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">Jenis Tagihan (Otomatis Sistem)</label>
                 <div className="w-full h-10 px-3 rounded-lg bg-zinc-50 border border-zinc-200 text-sm font-medium text-zinc-900 flex items-center">
-                  {hasPaidRegistration ? 'Perpanjangan Iuran' : 'Registrasi + Bulan Pertama'}
+                  {includeRegistrasi ? 'Registrasi + Bulan Pertama' : 'Perpanjangan Iuran'}
                 </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">Durasi Pembayaran</label>
                 <select
-                  value={durasiBulan}
+                  value={jumlahBulan}
+                  disabled={invoice?.renewal}
                   onChange={(e) => setDurasiBulan(Number(e.target.value) as DurasiOption)}
                   className="w-full h-10 px-3 rounded-lg bg-white border border-zinc-200 text-sm text-zinc-950 focus:outline-none focus:border-zinc-950"
                 >
@@ -271,8 +360,11 @@ export default function CatatPembayaranPage() {
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">Metode Pembayaran (Dari Pengaturan)</label>
                 <select
-                  value={selectedChannelId}
-                  onChange={(e) => setSelectedChannelId(e.target.value)}
+                  value={selectedChannel?.id ?? ''}
+                  onChange={(e) => {
+                    setSelectedChannelId(e.target.value);
+                    clearProof();
+                  }}
                   className="w-full h-10 px-3 rounded-lg bg-white border border-zinc-200 text-sm text-zinc-950 focus:outline-none focus:border-zinc-950"
                 >
                   {activeChannels.map((ch) => (
@@ -284,24 +376,25 @@ export default function CatatPembayaranPage() {
               </div>
             </div>
 
-            {/* Beasiswa Prestasi (Khusus Iuran, Biaya Registrasi Rp 150.000 Tetap) */}
+            {/* Beasiswa khusus iuran */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-zinc-50 border border-zinc-200">
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Beasiswa Prestasi Lomba (Khusus Iuran)
                 </label>
                 <select
-                  value={beasiswaPct}
-                  onChange={(e) => setBeasiswaPct(e.target.value as '0' | '50' | '100')}
+                  value={beasiswaPct === 'invoice' && !savedDiscount ? '0' : beasiswaPct}
+                  onChange={(e) => setBeasiswaPct(e.target.value as typeof beasiswaPct)}
                   className="w-full h-10 px-3 rounded-lg bg-white border border-zinc-200 text-sm text-zinc-950 focus:outline-none focus:border-zinc-950"
                 >
+                  {savedDiscount > 0 && <option value="invoice">Diskon invoice {formatCurrency(savedDiscount)}</option>}
                   <option value="0">Normal (Tanpa Beasiswa)</option>
                   <option value="50">Beasiswa 50% Iuran</option>
                   <option value="100">Beasiswa 100% Iuran</option>
                 </select>
-                <p className="text-[11px] text-zinc-500 mt-1">
-                  Biaya registrasi Rp 150.000 tetap dan tidak dipotong.
-                </p>
+                {includeRegistrasi && <p className="text-[11px] text-zinc-500 mt-1">
+                  Biaya registrasi {formatCurrency(biayaRegistrasi)} tetap dan tidak dipotong.
+                </p>}
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1.5">Keterangan Beasiswa (Opsional)</label>
@@ -328,7 +421,7 @@ export default function CatatPembayaranPage() {
                 </div>
                 <label className="h-9 px-3.5 rounded-lg bg-zinc-950 text-white text-xs font-medium inline-flex items-center cursor-pointer hover:bg-zinc-800">
                   + Unggah Foto
-                  <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+                  <input type="file" accept="image/jpeg,image/png" onChange={handleFileUpload} className="hidden" />
                 </label>
               </div>
 
@@ -380,7 +473,7 @@ export default function CatatPembayaranPage() {
               <input
                 type="checkbox"
                 checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
+                onChange={(e) => setConfirmedBill(e.target.checked ? bill : '')}
                 className="mt-0.5 w-4 h-4 rounded accent-zinc-950"
               />
               <span className="text-xs text-zinc-600 leading-relaxed">
@@ -392,8 +485,8 @@ export default function CatatPembayaranPage() {
               <OutlinedButton type="button" onClick={() => navigate(-1)}>
                 Kembali
               </OutlinedButton>
-              <PrimaryButton onClick={handleSubmit}>
-                Simpan Pembayaran
+              <PrimaryButton onClick={() => void handleSubmit()} disabled={isSaving || !selectedChannel || filteredRegistrations.length === 0}>
+                {isSaving ? 'Menyimpan...' : 'Simpan Pembayaran'}
               </PrimaryButton>
             </div>
           </div>

@@ -5,9 +5,9 @@ export type UserStatus = 'active' | 'inactive';
 
 export type RegistrationStatus = 'draft' | 'menunggu_pembayaran' | 'aktif' | 'kedaluwarsa';
 export type Package = 'paket_1' | 'paket_2';
-export type Schedule = 'sabtu' | 'kamis' | 'sabtu_kamis';
+export type Schedule = 'sabtu' | 'kamis' | 'sabtu_kamis' | 'belum_ditentukan';
 
-export type PaymentStatus = 'menunggu_pembayaran' | 'menunggu_konfirmasi' | 'terkonfirmasi' | 'kedaluwarsa';
+export type PaymentStatus = 'menunggu_pembayaran' | 'menunggu_konfirmasi' | 'terkonfirmasi' | 'kedaluwarsa' | 'perlu_perbaikan';
 export type PaymentMethod = 'tunai' | 'transfer_manual' | 'qris' | 'virtual_account';
 export type PaymentType = 'registrasi_iuran_pertama' | 'iuran_bulan_berikutnya' | 'pembayaran_gabungan';
 

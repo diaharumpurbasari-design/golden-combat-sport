@@ -28,7 +28,7 @@ class UserController extends Controller
             'email'    => ['required', 'email', 'max:120', 'unique:users,email'],
             'phone'    => ['nullable', 'string', 'max:20'],
             'role'     => ['required', Rule::in(['admin', 'karyawan'])],
-            'password' => ['required', 'string', 'min:6', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
         ], $this->pesan());
 
         $data['is_active'] = $request->boolean('is_active');
@@ -50,7 +50,7 @@ class UserController extends Controller
             'email'    => ['required', 'email', 'max:120', 'unique:users,email,' . $user->id],
             'phone'    => ['nullable', 'string', 'max:20'],
             'role'     => ['required', Rule::in(['admin', 'karyawan'])],
-            'password' => ['nullable', 'string', 'min:6', 'confirmed'],
+            'password' => ['nullable', 'string', 'min:8', 'confirmed'],
         ], $this->pesan());
 
         if (empty($data['password'])) {

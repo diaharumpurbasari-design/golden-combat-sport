@@ -33,6 +33,12 @@ class Paket extends Model
         return $query->where('is_active', true);
     }
 
+    public function duaSesi(): bool
+    {
+        return $this->kode === 'PAKET2'
+            || (preg_match('/\d+/', (string) ($this->frekuensi ?: $this->deskripsi), $matches) && (int) $matches[0] >= 2);
+    }
+
     public function scopeBulanan($query)
     {
         return $query->where('tipe', 'bulanan')->orderBy('urutan');

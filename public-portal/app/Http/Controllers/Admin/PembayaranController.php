@@ -2,11 +2,11 @@
 
 namespace App\Http\Controllers\Admin;
 
-use App\Helpers\Gcs;
 use App\Http\Controllers\Controller;
-use App\Models\LogAktivitas;
 use App\Models\Pembayaran;
 use App\Models\Pendaftar;
+use App\Models\PengaturanPembayaran;
+use App\Services\TransaksiPembayaran;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -39,19 +39,24 @@ class PembayaranController extends Controller
     public function create(Request $request)
     {
         $kandidat = Pendaftar::where('tipe', 'reguler')
-            ->whereIn('status', ['Menunggu Pembayaran', 'Perlu Verifikasi'])
+            ->whereIn('status', ['Menunggu Pembayaran', 'Aktif'])
+            ->whereHas('invoice', fn ($q) => $q->where('status', 'Belum Dibayar'))
+            ->whereDoesntHave('pembayaran', fn ($q) => $q->where('status', 'Menunggu Konfirmasi'))
             ->with('invoice')->orderBy('nama_lengkap')->get();
 
         $terpilih = $kandidat->firstWhere('id', (int) $request->query('pendaftar_id'));
 
-        return view('admin.pembayaran.create', compact('kandidat', 'terpilih'));
+        $metode = PengaturanPembayaran::saatIni()->metodeAktif();
+
+        return view('admin.pembayaran.create', compact('kandidat', 'terpilih', 'metode'));
     }
 
     public function store(Request $request)
     {
         $data = $request->validate([
             'pendaftar_id'  => ['required', Rule::exists('pendaftar', 'id')->where('tipe', 'reguler')],
-            'metode'        => ['required', Rule::in(['tunai', 'transfer'])],
+            'invoice_id'    => ['sometimes', 'required', 'integer'],
+            'metode'        => ['required', Rule::in(PengaturanPembayaran::saatIni()->metodeAktif())],
             'jumlah'        => ['required', 'integer', 'min:1'],
             'tanggal_bayar' => ['required', 'date'],
             'bukti'         => ['nullable', 'file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
@@ -59,6 +64,7 @@ class PembayaranController extends Controller
             'diterima'      => ['accepted'],
         ], [
             'pendaftar_id.required' => 'Pilih pendaftar.',
+            'metode.in'             => 'Metode pembayaran sudah tidak tersedia.',
             'metode.required'       => 'Pilih metode pembayaran.',
             'jumlah.required'       => 'Jumlah diterima wajib diisi.',
             'jumlah.integer'        => 'Jumlah harus berupa angka.',
@@ -67,38 +73,15 @@ class PembayaranController extends Controller
             'diterima.accepted'     => 'Centang pernyataan bahwa pembayaran telah diterima.',
         ]);
 
-        $pendaftar = Pendaftar::findOrFail($data['pendaftar_id']);
-        $invoice = $pendaftar->invoice()->latest('id')->first();
+        TransaksiPembayaran::catat($data['pendaftar_id'], $data, langsungLunas: true);
 
-        $path = $nama = null;
-        if ($request->hasFile('bukti')) {
-            $nama = $request->file('bukti')->getClientOriginalName();
-            $path = Gcs::simpanFile($request->file('bukti'), 'bukti', 'bukti');
-        }
-
-        $pembayaran = Pembayaran::create([
-            'no_pembayaran'   => 'PYM-' . date('Y') . '-' . str_pad((string) ((Pembayaran::max('id') ?? 0) + 1), 6, '0', STR_PAD_LEFT),
-            'pendaftar_id'    => $pendaftar->id,
-            'invoice_id'      => $invoice?->id,
-            'jenis'           => 'Registrasi + Iuran Bulan Pertama',
-            'metode'          => $data['metode'],
-            'jumlah'          => $data['jumlah'],
-            'status'          => 'Menunggu Konfirmasi',
-            'bukti'           => $path,
-            'nama_file_bukti' => $nama,
-            'tanggal_bayar'   => $data['tanggal_bayar'],
-            'catatan'         => $data['catatan'] ?? null,
-        ]);
-
-        $this->terima($pembayaran);
-
-        return redirect()->route('admin.pendaftar.show', $pendaftar)
+        return redirect()->route('admin.pendaftar.show', $data['pendaftar_id'])
             ->with('success', 'Pembayaran dicatat. Status pendaftar kini Aktif.');
     }
 
     public function konfirmasi(Pembayaran $pembayaran)
     {
-        $this->terima($pembayaran);
+        TransaksiPembayaran::verifikasi($pembayaran, auth()->id());
 
         return back()->with('success', "Pembayaran {$pembayaran->no_pembayaran} dikonfirmasi. Pendaftar menjadi Aktif.");
     }
@@ -109,32 +92,8 @@ class PembayaranController extends Controller
             'catatan' => ['required', 'string', 'max:500'],
         ], ['catatan.required' => 'Isi alasan penolakan.']);
 
-        $pembayaran->update([
-            'status'            => 'Ditolak',
-            'catatan'           => $data['catatan'],
-            'dikonfirmasi_oleh' => auth()->id(),
-            'dikonfirmasi_at'   => now(),
-        ]);
-
-        $pembayaran->pendaftar?->update(['status' => 'Menunggu Pembayaran']);
-
-        LogAktivitas::catat('tolak_pembayaran', "Tolak pembayaran {$pembayaran->no_pembayaran}", $pembayaran->pendaftar_id);
+        TransaksiPembayaran::verifikasi($pembayaran, auth()->id(), $data['catatan']);
 
         return back()->with('success', 'Pembayaran ditolak. Pendaftar diminta mengirim ulang.');
-    }
-
-    /** Pembayaran diterima → invoice lunas → pendaftar aktif. */
-    private function terima(Pembayaran $pembayaran): void
-    {
-        $pembayaran->update([
-            'status'            => 'Terkonfirmasi',
-            'dikonfirmasi_oleh' => auth()->id(),
-            'dikonfirmasi_at'   => now(),
-        ]);
-
-        $pembayaran->invoice?->update(['status' => 'Lunas', 'lunas_at' => now()]);
-        $pembayaran->pendaftar?->update(['status' => 'Aktif']);
-
-        LogAktivitas::catat('konfirmasi_pembayaran', "Konfirmasi pembayaran {$pembayaran->no_pembayaran}", $pembayaran->pendaftar_id);
     }
 }

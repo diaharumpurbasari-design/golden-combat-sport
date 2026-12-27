@@ -2,8 +2,28 @@
 
 namespace App\Helpers;
 
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\UniqueConstraintViolationException;
+
 class CodeGenerator
 {
+    /** Ulangi hanya benturan kode acak. Batas unik identitas tetap ditangani pemanggil. */
+    public static function saveWithCode(Model $record, string $column, string $prefix): void
+    {
+        for ($attempt = 1; ; $attempt++) {
+            $record->{$column} = self::generate($prefix);
+            try {
+                $record->save();
+
+                return;
+            } catch (UniqueConstraintViolationException $e) {
+                if ($attempt >= 5 || ! str_contains($e->errorInfo[2] ?? '', $column)) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
     /**
      * Generate a non-predictable, collision-resistant code with a mod-10 check digit.
      * Format: PREFIX-YY-XXXXXX-D (e.g. GCS-26-491827-3)

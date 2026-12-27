@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Helpers\Gcs;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Pendaftar extends Model
@@ -20,11 +23,12 @@ class Pendaftar extends Model
         'jalan', 'nomor_rumah', 'rt', 'rw', 'kelurahan', 'kecamatan', 'kota', 'provinsi', 'kode_pos',
         'riwayat_kesehatan', 'nama_ortu', 'whatsapp', 'instagram',
         'program_id', 'paket_id', 'jadwal_id', 'status', 'catatan_admin',
+        'trial_mulai', 'trial_selesai',
     ];
 
     protected function casts(): array
     {
-        return ['tanggal_lahir' => 'date'];
+        return ['tanggal_lahir' => 'date', 'trial_mulai' => 'date', 'trial_selesai' => 'date'];
     }
 
     public function program(): BelongsTo
@@ -42,9 +46,30 @@ class Pendaftar extends Model
         return $this->belongsTo(Jadwal::class, 'jadwal_id');
     }
 
+    public function sesiLatihan(): BelongsToMany
+    {
+        return $this->belongsToMany(Jadwal::class, 'reservasi_jadwal', 'pendaftar_id', 'jadwal_id')->orderBy('urutan');
+    }
+
+    public function getRingkasanSesiAttribute(): string
+    {
+        if (! $this->memakaiKuota()) {
+            return 'Tidak ada reservasi aktif';
+        }
+
+        return $this->sesiLatihan->map(fn (Jadwal $j) => $j->is_active
+            ? $j->hari.', '.$j->rentang : $j->hari.' (nonaktif, hubungi admin)')->join(' dan ')
+            ?: 'Menunggu penentuan admin. Belum ada tempat yang dipesan.';
+    }
+
     public function invoice(): HasMany
     {
         return $this->hasMany(Invoice::class, 'pendaftar_id');
+    }
+
+    public function invoiceTerbaru(): HasOne
+    {
+        return $this->hasOne(Invoice::class, 'pendaftar_id')->latestOfMany();
     }
 
     public function pembayaran(): HasMany
@@ -74,6 +99,30 @@ class Pendaftar extends Model
     public function getIsTrialAttribute(): bool
     {
         return $this->tipe === 'free_trial';
+    }
+
+    public function memakaiKuota(bool $sebelumnya = false): bool
+    {
+        $arsip = $sebelumnya ? $this->getRawOriginal('deleted_at') : $this->trashed();
+        $status = $sebelumnya ? $this->getRawOriginal('status') : $this->status;
+
+        return ! $arsip && ! in_array($status, ['Draft', 'Ditolak', 'Arsip', 'Dibatalkan', 'Selesai'], true);
+    }
+
+    public function kunciIdentitas(): ?string
+    {
+        $wa = Gcs::nomorWa($this->whatsapp);
+        if ($this->is_trial) {
+            // Riwayat trial tetap berlaku sesudah selesai dan diarsipkan.
+            return hash('sha256', 'free_trial|'.$wa);
+        }
+        if (! $this->memakaiKuota()) {
+            return null;
+        }
+
+        $nama = mb_strtolower(preg_replace('/\s+/u', ' ', trim($this->nama_lengkap)));
+
+        return hash('sha256', implode('|', ['reguler', $wa, $nama, $this->tanggal_lahir->toDateString(), $this->program_id]));
     }
 
     public function getUmurAttribute(): int

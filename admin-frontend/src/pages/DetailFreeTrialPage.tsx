@@ -1,34 +1,60 @@
+import { useToday } from '../hooks/useToday';
+import { useSave } from '../hooks/useSave';
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
 import StatusBadge from '../components/StatusBadge';
 import { OutlinedButton, PrimaryButton } from '../components/Buttons';
 import { useAuth } from '../context/AuthContext';
-import { useData } from '../context/DataContext';
+import { useData, type ExtendedFreeTrial } from '../context/DataContext';
 import type { FreeTrialStatus } from '../types';
 import { formatDateTime, getWhatsAppUrl } from '../utils/formatters';
 
 export default function DetailFreeTrialPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { user, addActivityLog } = useAuth();
-  const { freeTrials, updateFreeTrial } = useData();
+  const { freeTrials, isSyncing } = useData();
+  const trial = freeTrials.find((item) => item.id === id);
+  if (!trial && isSyncing) {
+    return <AppLayout title="Memuat data"><p role="status">Memuat data…</p></AppLayout>;
+  }
+  if (!trial) {
+    return (
+      <AppLayout title="Coba Gratis tidak ditemukan">
+        <div className="bg-white border border-zinc-200 rounded-xl p-8 text-center space-y-3 max-w-lg mx-auto">
+          <h2 className="text-base font-semibold text-zinc-950">Data Coba Gratis tidak tersedia</h2>
+          <p className="text-xs text-zinc-600 leading-relaxed">Muat ulang halaman atau kembali ke daftar Coba Gratis.</p>
+          <OutlinedButton onClick={() => navigate('/free-trial')} className="h-9 px-3.5 text-xs">
+            Kembali ke Coba Gratis
+          </OutlinedButton>
+        </div>
+      </AppLayout>
+    );
+  }
 
-  const trial = freeTrials.find((t) => t.id === id) ?? freeTrials[0];
+  return <DetailFreeTrial key={trial.id} trial={trial} />;
+}
+
+function DetailFreeTrial({ trial }: { trial: ExtendedFreeTrial }) {
+  const { save, saving, saveError } = useSave();
+  const navigate = useNavigate();
+  const { user, addActivityLog } = useAuth();
+  const { updateFreeTrial } = useData();
 
   const [editing, setEditing] = useState(false);
   const [childName, setChildName] = useState(trial.child_name);
   const [parentName, setParentName] = useState(trial.parent_name);
   const [parentWa, setParentWa] = useState(trial.parent_whatsapp);
-  const [periodStart, setPeriodStart] = useState(trial.trial_period_start ?? '2026-12-01');
-  const [periodEnd, setPeriodEnd] = useState(trial.trial_period_end ?? '2026-12-07');
+  const [periodStart, setPeriodStart] = useState(trial.trial_period_start ?? '');
+  const [periodEnd, setPeriodEnd] = useState(trial.trial_period_end ?? '');
+  const [schedule, setSchedule] = useState(trial.schedule ?? 'belum_ditentukan');
   const [confirmedSchedule, setConfirmedSchedule] = useState(trial.confirmed_schedule ?? '');
   const [status, setStatus] = useState<FreeTrialStatus>(trial.status);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = useToday();
   const isPeriodEnded = periodEnd < todayIso || status === 'selesai';
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const nextChild = childName.trim();
     const nextParent = parentName.trim();
@@ -49,15 +75,16 @@ export default function DetailFreeTrialPage() {
     }
     if (trial.status !== status) changes.push(`Status: "${trial.status}" → "${status}"`);
 
-    updateFreeTrial(trial.id, {
+    if (!await save(() => updateFreeTrial(trial.id, {
       child_name: nextChild,
       parent_name: nextParent,
       parent_whatsapp: nextWa,
       confirmed_schedule: nextSchedule,
       trial_period_start: periodStart,
       trial_period_end: periodEnd,
-      status,
-    });
+      ...(schedule !== trial.schedule ? { schedule } : {}),
+      ...(status !== trial.status ? { status } : {}),
+    }))) return;
     addActivityLog({
       admin_name: user?.name ?? 'Admin',
       activity_type: 'Edit Coba Gratis',
@@ -91,12 +118,31 @@ export default function DetailFreeTrialPage() {
           <span className="text-xs font-mono px-2.5 py-1 rounded-md bg-zinc-100 border border-zinc-200 text-zinc-700">
             {trial.trial_code}
           </span>
-          <StatusBadge status={status} />
+          <StatusBadge status={trial.status} />
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           <OutlinedButton onClick={() => navigate(-1)} className="h-9 px-3 text-xs">
             Kembali
           </OutlinedButton>
+          {!editing && trial.status !== 'selesai' && (
+            <OutlinedButton
+              disabled={saving}
+              onClick={async () => {
+                if (!await save(() => updateFreeTrial(trial.id, { status: 'selesai' }))) return;
+                setStatus('selesai');
+                addActivityLog({
+                  admin_name: user?.name ?? 'Admin',
+                  activity_type: 'Edit Coba Gratis',
+                  target: trial.trial_code,
+                  detail: `Menandai masa Coba Gratis ananda ${trial.child_name} sebagai Selesai`,
+                  status: 'terkonfirmasi',
+                });
+              }}
+              className="h-9 px-3 text-xs"
+            >
+              Tandai Selesai
+            </OutlinedButton>
+          )}
           {!editing && (
             <OutlinedButton onClick={() => setEditing(true)} className="h-9 px-3 text-xs">
               Edit Data &amp; Periode
@@ -172,13 +218,21 @@ export default function DetailFreeTrialPage() {
                 onChange={(e) => setStatus(e.target.value as FreeTrialStatus)}
                 className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm bg-white"
               >
-                <option value="menunggu_konfirmasi">Menunggu Konfirmasi</option>
+                <option value="menunggu_konfirmasi">Terdaftar (Siap Trial)</option>
                 <option value="terkonfirmasi">Terkonfirmasi</option>
                 <option value="sedang_berjalan">Sedang Berjalan</option>
                 <option value="selesai">Selesai</option>
                 <option value="dibatalkan">Arsip / Tidak Lanjut</option>
               </select>
             </div>
+            <label className="block text-xs font-medium text-zinc-700">Sesi latihan
+              <select className="mt-1 w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm bg-white"
+                value={schedule} onChange={(e) => setSchedule(e.target.value as typeof schedule)}>
+                <option value="belum_ditentukan">Belum ditentukan (tanpa reservasi)</option>
+                <option value="kamis">Kamis</option>
+                <option value="sabtu">Sabtu</option>
+              </select>
+            </label>
             <div className="sm:col-span-3">
               <label className="block text-xs font-medium text-zinc-700 mb-1">Catatan Jadwal Kedatangan</label>
               <input
@@ -193,7 +247,8 @@ export default function DetailFreeTrialPage() {
             <OutlinedButton type="button" onClick={() => setEditing(false)} className="h-9 px-4 text-xs">
               Batal
             </OutlinedButton>
-            <PrimaryButton type="submit" className="h-9 px-4 text-xs">
+            {saveError && <p role="alert" className="text-rose-700 text-sm mr-auto">{saveError}</p>}
+            <PrimaryButton disabled={saving} type="submit" className="h-9 px-4 text-xs">
               Simpan Perubahan
             </PrimaryButton>
           </div>
@@ -219,6 +274,10 @@ export default function DetailFreeTrialPage() {
               <p className="font-mono text-xs text-zinc-800">{trial.parent_whatsapp}</p>
             </div>
             <div className="py-2">
+              <p className="text-[11px] text-zinc-500">Sesi latihan</p>
+              <p className="font-medium text-zinc-950">{trial.schedule_label ?? trial.schedule ?? 'Belum ditentukan'}</p>
+            </div>
+            <div className="py-2">
               <p className="text-[11px] text-zinc-500">Waktu Daftar</p>
               <p className="text-xs text-zinc-700 tabular-nums">{formatDateTime(trial.created_at)}</p>
             </div>
@@ -229,10 +288,10 @@ export default function DetailFreeTrialPage() {
         <div className="lg:col-span-2 bg-white border border-zinc-200 rounded-xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
           <div>
             <h2 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
-              Periode Free Trial Otomatis
+              Periode Coba Gratis
             </h2>
             <p className="text-xs text-zinc-500 mt-1">
-              Admin tidak perlu mencatat kehadiran satu per satu. Selama periode aktif ({periodStart} s/d {periodEnd}), peserta bebas datang maksimal 3x. Jika periode berakhir, status otomatis menjadi Selesai dan pesan penawaran paket siap dikirim ke WhatsApp.
+              Peserta dapat hadir maksimal tiga kali selama periode ini. Setelah latihan terakhir, ubah status menjadi Selesai agar tempatnya tersedia kembali.
             </p>
           </div>
 
@@ -244,7 +303,7 @@ export default function DetailFreeTrialPage() {
               <p className="text-xs text-zinc-500 mt-0.5">
                 {isPeriodEnded
                   ? 'Periode sudah berakhir — siap mengirim penawaran paket resmi via WhatsApp.'
-                  : 'Masa trial sedang berjalan otomatis.'}
+                  : 'Pastikan jadwal latihan sudah dikonfirmasi.'}
               </p>
             </div>
             <span
@@ -254,7 +313,7 @@ export default function DetailFreeTrialPage() {
                   : 'bg-zinc-950 text-white border-zinc-950'
               }`}
             >
-              {isPeriodEnded ? 'Periode Selesai' : 'Berjalan Otomatis'}
+              {isPeriodEnded ? 'Periode selesai' : 'Belum berakhir'}
             </span>
           </div>
 

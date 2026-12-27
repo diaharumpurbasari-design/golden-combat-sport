@@ -1,3 +1,4 @@
+import { useSave } from '../hooks/useSave';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
@@ -12,6 +13,9 @@ import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { formatDateTime, getWhatsAppUrl } from '../utils/formatters';
 
+import { useToday } from '../hooks/useToday';
+import { addDays, calcAge, dateRange } from '../utils/calendar';
+
 const PAGE_SIZE = 6;
 const TRIAL_DRAFT_KEY = 'gcs_draft_walkin_trial_v1';
 
@@ -24,12 +28,23 @@ interface TrialDraft {
   waliDetail: string;
   parentWa: string;
   martialArt: string;
+  schedule?: 'kamis' | 'sabtu' | 'belum_ditentukan';
   periodStart: string;
   periodEnd: string;
 }
 
+function trialPeriod() {
+  const date = new Date();
+  const format = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta' });
+  const periodStart = format.format(date);
+  date.setUTCDate(date.getUTCDate() + 6);
+  return { periodStart, periodEnd: format.format(date) };
+}
+
 export default function FreeTrialPage() {
+  const { save, saving, saveError } = useSave();
   const navigate = useNavigate();
+  const today = useToday();
   const { user, addActivityLog } = useAuth();
   const { freeTrials, branches, addFreeTrial } = useData();
 
@@ -57,11 +72,9 @@ export default function FreeTrialPage() {
       setDateTo('');
       return;
     }
-    const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - (preset === 'today' ? 0 : preset === '7d' ? 7 : 30));
-    setDateFrom(start.toISOString().slice(0, 10));
-    setDateTo(end.toISOString().slice(0, 10));
+    const [from, to] = dateRange(preset);
+    setDateFrom(from);
+    setDateTo(to);
   };
 
   const resetFilters = () => {
@@ -89,9 +102,8 @@ export default function FreeTrialPage() {
       parentRelation: 'Ibu',
       waliDetail: '',
       parentWa: '',
-      martialArt: branches[0] ?? 'Pencak Silat',
-      periodStart: '2026-12-01',
-      periodEnd: '2026-12-07',
+      martialArt: branches[0] ?? '',
+      ...trialPeriod(),
     };
   });
 
@@ -105,7 +117,7 @@ export default function FreeTrialPage() {
     if (t.status === 'dibatalkan') return true;
     const endIso = t.trial_period_end ?? '';
     if (!endIso) return false;
-    const daysAfterEnd = Math.floor((Date.now() - new Date(endIso).getTime()) / 86400000);
+    const daysAfterEnd = Math.floor((Date.parse(today) - Date.parse(endIso)) / 86400000);
     return t.status === 'selesai' && daysAfterEnd >= 5;
   };
 
@@ -152,10 +164,11 @@ export default function FreeTrialPage() {
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
-  const handleWalkInTrial = (e: React.FormEvent) => {
+  const selectedBranch = branches.includes(draft.martialArt) ? draft.martialArt : draft.martialArt ? '' : branches[0] ?? '';
+  const handleWalkInTrial = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.childName.trim() || !draft.parentName.trim() || !draft.parentWa.trim()) return;
-    const created = addFreeTrial({
+    if (!draft.childName.trim() || !draft.parentName.trim() || !draft.parentWa.trim() || !draft.birthDate || !selectedBranch) return;
+    const result = await save(() => addFreeTrial({
       child_name: draft.childName.trim(),
       parent_name: `${draft.parentName.trim()} (${
         draft.parentRelation === 'Wali' && draft.waliDetail.trim()
@@ -163,15 +176,19 @@ export default function FreeTrialPage() {
           : draft.parentRelation
       })`,
       parent_whatsapp: draft.parentWa.trim(),
-      confirmed_schedule: `${draft.periodStart} s/d ${draft.periodEnd}`,
+      schedule: draft.schedule ?? 'belum_ditentukan',
+      birth_date: draft.birthDate,
+      gender: draft.gender,
       trial_period_start: draft.periodStart,
       trial_period_end: draft.periodEnd,
-      martial_art: draft.martialArt,
+      martial_art: selectedBranch,
       total_meetings: 3,
       completed_meetings: 0,
       status: 'terkonfirmasi',
       source: 'walk_in',
-    });
+    }));
+    if (!result) return;
+    const created = result.value;
     addActivityLog({
       admin_name: user?.name ?? 'Admin',
       activity_type: 'Daftar Free Trial',
@@ -188,9 +205,8 @@ export default function FreeTrialPage() {
       parentRelation: 'Ibu',
       waliDetail: '',
       parentWa: '',
-      martialArt: branches[0] ?? 'Pencak Silat',
-      periodStart: '2026-12-01',
-      periodEnd: '2026-12-07',
+      martialArt: branches[0] ?? '',
+      ...trialPeriod(),
     });
     setWalkInOpen(false);
   };
@@ -332,7 +348,7 @@ export default function FreeTrialPage() {
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <span className="text-zinc-600 text-xs tabular-nums">
-                        {t.trial_period_start ?? '2026-12-01'} s/d {t.trial_period_end ?? '2026-12-07'}
+                        {t.trial_period_start ?? '—'} s/d {t.trial_period_end ?? '—'}
                       </span>
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
@@ -425,9 +441,11 @@ export default function FreeTrialPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">Tanggal Lahir Anak</label>
+                <label className="block text-xs font-medium text-zinc-700 mb-1">Tanggal Lahir Anak *</label>
                 <input
                   type="date"
+                  required
+                  max={addDays(today, -1)}
                   value={draft.birthDate}
                   onChange={(e) => setDraft({ ...draft, birthDate: e.target.value })}
                   className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm"
@@ -436,7 +454,7 @@ export default function FreeTrialPage() {
                   <p className="text-[11px] font-medium text-zinc-700 mt-1">
                     Umur tercatat otomatis:{' '}
                     <span className="font-bold text-zinc-950">
-                      {Math.max(1, Math.floor((Date.now() - new Date(draft.birthDate).getTime()) / (1000 * 60 * 60 * 24 * 365.25)))} tahun
+                      {calcAge(draft.birthDate, today)} tahun
                     </span>
                   </p>
                 )}
@@ -444,10 +462,11 @@ export default function FreeTrialPage() {
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1">Cabang Bela Diri</label>
                 <select
-                  value={draft.martialArt}
+                  required value={selectedBranch}
                   onChange={(e) => setDraft({ ...draft, martialArt: e.target.value })}
                   className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-xs bg-white"
                 >
+                  <option value="" disabled>{branches.length ? 'Pilih program aktif' : 'Belum ada program aktif'}</option>
                   {branches.map((b) => (
                     <option key={b} value={b}>{b}</option>
                   ))}
@@ -503,10 +522,20 @@ export default function FreeTrialPage() {
                   className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm font-mono"
                 />
               </div>
+              <label className="sm:col-span-2 block text-xs font-medium text-zinc-700">Sesi latihan
+                <select className="mt-1 w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm bg-white"
+                  value={draft.schedule ?? 'belum_ditentukan'}
+                  onChange={(e) => setDraft({ ...draft, schedule: e.target.value as TrialDraft['schedule'] })}>
+                  <option value="belum_ditentukan">Belum ditentukan (tanpa reservasi)</option>
+                  <option value="kamis">Kamis</option>
+                  <option value="sabtu">Sabtu</option>
+                </select>
+              </label>
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1">Periode Mulai</label>
                 <input
                   type="date"
+                  required
                   value={draft.periodStart}
                   onChange={(e) => setDraft({ ...draft, periodStart: e.target.value })}
                   className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-xs"
@@ -516,6 +545,8 @@ export default function FreeTrialPage() {
                 <label className="block text-xs font-medium text-zinc-700 mb-1">Periode Selesai (1 Minggu)</label>
                 <input
                   type="date"
+                  required
+                  min={draft.periodStart}
                   value={draft.periodEnd}
                   onChange={(e) => setDraft({ ...draft, periodEnd: e.target.value })}
                   className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-xs"
@@ -527,7 +558,8 @@ export default function FreeTrialPage() {
               <OutlinedButton type="button" onClick={() => setWalkInOpen(false)} className="h-9 px-4 text-xs">
                 Batal
               </OutlinedButton>
-              <PrimaryButton type="submit" className="h-9 px-4 text-xs">
+              {saveError && <p role="alert" className="text-rose-700 text-sm mr-auto">{saveError}</p>}
+              <PrimaryButton disabled={saving} type="submit" className="h-9 px-4 text-xs">
                 Simpan Free Trial
               </PrimaryButton>
             </div>

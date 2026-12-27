@@ -36,6 +36,8 @@ class Gcs
         'Menunggu Review', 'Menunggu Pembayaran', 'Perlu Verifikasi', 'Aktif', 'Ditolak',
     ];
 
+    public const STATUS_TRIAL = ['Menunggu Review', 'Terkonfirmasi', 'Aktif', 'Selesai', 'Ditolak'];
+
     public static function rupiah($angka): string
     {
         return 'Rp' . number_format((int) $angka, 0, ',', '.');
@@ -61,6 +63,8 @@ class Gcs
         $angka = preg_replace('/\D+/', '', $nomor);
         if (str_starts_with($angka, '0')) {
             $angka = '62' . substr($angka, 1);
+        } elseif (str_starts_with($angka, '8')) {
+            $angka = '62' . $angka;
         }
 
         return $angka;
@@ -92,7 +96,8 @@ class Gcs
             return null;
         }
         if (filter_var($path, FILTER_VALIDATE_URL)) {
-            return $path;
+            $scheme = strtolower((string) parse_url($path, PHP_URL_SCHEME));
+            return in_array($scheme, ['http', 'https'], true) ? $path : null;
         }
 
         return asset($path);
@@ -102,8 +107,8 @@ class Gcs
     public static function simpanFile(UploadedFile $file, string $folder, string $prefix = 'file'): string
     {
         $dir = public_path('uploads/' . $folder);
-        if (! is_dir($dir)) {
-            mkdir($dir, 0775, true);
+        if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            throw new \RuntimeException('Folder unggahan tidak dapat dibuat.');
         }
 
         $nama = $prefix . '-' . Str::lower(Str::random(10)) . '.' . strtolower($file->getClientOriginalExtension());

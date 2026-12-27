@@ -55,7 +55,7 @@
             <div class="a-title">Program &amp; Jadwal</div><div class="a-sub">Pilihan saat mendaftar</div>
             <div class="row">
                 <div class="col-md-6"><div class="dl-row"><span>Program</span><span>{{ $pendaftar->program->nama ?? '-' }}</span></div><div class="dl-row"><span>Paket</span><span>{{ $pendaftar->paket ? $pendaftar->paket->nama . ' — ' . \App\Helpers\Gcs::rupiah($pendaftar->paket->harga) . '/bln' : 'Free Trial' }}</span></div></div>
-                <div class="col-md-6"><div class="dl-row"><span>Sesi diminta</span><span>{{ $pendaftar->jadwal ? $pendaftar->jadwal->hari . ', ' . $pendaftar->jadwal->rentang : 'Ditentukan admin' }}</span></div>
+                <div class="col-md-6"><div class="dl-row"><span>Sesi latihan</span><span>{{ $pendaftar->ringkasan_sesi }}</span></div>
                     @if ($pendaftar->invoice->isNotEmpty())<div class="dl-row"><span>Total tagihan</span><span>{{ \App\Helpers\Gcs::rupiah($pendaftar->invoice->sortByDesc('id')->first()->total) }}</span></div>@endif</div>
             </div>
         </div>
@@ -96,6 +96,22 @@
             <div class="a-title">Status &amp; Catatan Admin</div><div class="a-sub">Ubah status dan tulis catatan internal</div>
             <form method="POST" action="{{ route('admin.pendaftar.update', $pendaftar) }}">
                 @csrf @method('PUT')
+                @unless ($pendaftar->paket?->duaSesi())
+                    <label class="form-label" for="jadwal_id">Sesi latihan</label>
+                    <select class="form-select mb-3" name="jadwal_id" id="jadwal_id">
+                        <option value="" @selected(! old('jadwal_id', $pendaftar->jadwal_id))>Belum ditentukan</option>
+                        @if ($pendaftar->jadwal && ! $pendaftar->jadwal->is_active)
+                            <option disabled @selected((int) old('jadwal_id', $pendaftar->jadwal_id) === $pendaftar->jadwal_id)>
+                                {{ $pendaftar->jadwal->hari }}, {{ $pendaftar->jadwal->rentang }} (nonaktif)
+                            </option>
+                        @endif
+                        @foreach ($jadwalList as $j)
+                            <option value="{{ $j->id }}" @selected((int) old('jadwal_id', $pendaftar->jadwal_id) === $j->id)>
+                                {{ $j->hari }}, {{ $j->rentang }} ({{ $j->reservasi_count }} / {{ $j->kuota ?? 'Tanpa batas' }})
+                            </option>
+                        @endforeach
+                    </select>
+                @endunless
                 <div class="mb-3">
                     <label class="form-label">Status</label>
                     <select name="status" class="form-select @error('status') is-invalid @enderror">

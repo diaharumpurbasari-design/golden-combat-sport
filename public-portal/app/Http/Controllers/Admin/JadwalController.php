@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Jadwal;
 use App\Models\LogAktivitas;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class JadwalController extends Controller
 {
@@ -13,7 +15,7 @@ class JadwalController extends Controller
 
     public function index()
     {
-        return view('admin.jadwal.index', ['jadwalList' => Jadwal::orderBy('urutan')->get()]);
+        return view('admin.jadwal.index', ['jadwalList' => Jadwal::withCount('reservasi')->orderBy('urutan')->get()]);
     }
 
     public function create()
@@ -39,16 +41,33 @@ class JadwalController extends Controller
 
     public function update(Request $request, Jadwal $jadwal)
     {
-        $jadwal->update($this->validasi($request));
-        LogAktivitas::catat('ubah_jadwal', "Ubah jadwal {$jadwal->hari} {$jadwal->jam_mulai}");
+        $data = $this->validasi($request);
+        DB::transaction(function () use ($jadwal, $data) {
+            $sesi = Jadwal::lockForUpdate()->findOrFail($jadwal->id);
+            $terisi = $sesi->reservasi()->count();
+            if (isset($data['kuota']) && $data['kuota'] < $terisi) {
+                throw ValidationException::withMessages(['kuota' => "Sudah ada {$terisi} peserta. Kuota minimal {$terisi}."]);
+            }
+            if ($terisi && $data['hari_ke'] !== $sesi->hari_ke) {
+                throw ValidationException::withMessages(['hari' => 'Pindahkan peserta dahulu sebelum mengubah hari.']);
+            }
+            $sesi->update($data);
+            LogAktivitas::catat('ubah_jadwal', "Ubah jadwal {$sesi->hari} {$sesi->jam_mulai}");
+        }, 3);
 
         return redirect()->route('admin.jadwal.index')->with('success', 'Jadwal berhasil diperbarui.');
     }
 
     public function destroy(Jadwal $jadwal)
     {
-        $jadwal->delete();
-        LogAktivitas::catat('hapus_jadwal', "Hapus jadwal {$jadwal->hari} {$jadwal->jam_mulai}");
+        DB::transaction(function () use ($jadwal) {
+            $sesi = Jadwal::lockForUpdate()->findOrFail($jadwal->id);
+            if ($sesi->reservasi()->exists()) {
+                throw ValidationException::withMessages(['jadwal' => 'Jadwal masih dipakai. Pindahkan pesertanya atau nonaktifkan jadwal.']);
+            }
+            $sesi->delete();
+            LogAktivitas::catat('hapus_jadwal', "Hapus jadwal {$sesi->hari} {$sesi->jam_mulai}");
+        }, 3);
 
         return back()->with('success', 'Jadwal dihapus.');
     }
@@ -63,6 +82,7 @@ class JadwalController extends Controller
             'kelompok_usia' => ['nullable', 'string', 'max:60'],
             'lokasi'        => ['nullable', 'string', 'max:150'],
             'urutan'        => ['nullable', 'integer', 'min:1'],
+            'kuota'         => ['nullable', 'integer', 'min:1', 'max:4294967295'],
         ], [
             'required'    => ':attribute wajib diisi.',
             'date_format' => ':attribute harus berformat JJ:MM.',

@@ -7,9 +7,13 @@ import { OutlinedButton } from '../components/Buttons';
 import Pagination from '../components/Pagination';
 import EmptyState from '../components/EmptyState';
 import ExportStatementModal from '../components/ExportStatementModal';
+import FilterModal from '../components/FilterModal';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { exportToCsv, formatCurrency, formatDateTime, formatPackageShort, formatSchedule, getWhatsAppUrl } from '../utils/formatters';
+
+import { useToday } from '../hooks/useToday';
+import { addDays, addMonths, jakartaDate } from '../utils/calendar';
 
 const PAGE_SIZE = 5;
 
@@ -24,6 +28,8 @@ export default function DashboardPage() {
   const [selectedMonth, setSelectedMonth] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [datePreset, setDatePreset] = useState<'' | 'today' | '7d' | '30d'>('');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [trialPage, setTrialPage] = useState(1);
   const [exportOpen, setExportOpen] = useState(false);
@@ -44,20 +50,35 @@ export default function DashboardPage() {
     setDateTo(`${monthVal}-${String(lastDay).padStart(2, '0')}`);
   };
 
-  const [nowRef] = useState(() => new Date());
-  const currentMonthKey = `${nowRef.getFullYear()}-${String(nowRef.getMonth() + 1).padStart(2, '0')}`;
+  const today = useToday();
+  const currentMonthKey = today.slice(0, 7);
 
   const applyQuickMonthPreset = (offsetMonths: number) => {
-    const d = new Date(nowRef);
-    d.setMonth(d.getMonth() + offsetMonths);
-    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    applyMonthFilter(ym);
+    setDatePreset('');
+    applyMonthFilter(addMonths(today, offsetMonths).slice(0, 7));
+  };
+
+  const applyDatePreset = (preset: '' | 'today' | '7d' | '30d') => {
+    setDatePreset(preset);
+    setSelectedMonth('');
+    setCurrentPage(1);
+    setTrialPage(1);
+    if (!preset) {
+      setDateFrom('');
+      setDateTo('');
+      return;
+    }
+    const end = today;
+    const start = addDays(today, preset === 'today' ? 0 : preset === '7d' ? -7 : -30);
+    setDateFrom(start);
+    setDateTo(end);
   };
 
   const resetDateFilter = () => {
     setSelectedMonth('');
     setDateFrom('');
     setDateTo('');
+    setDatePreset('');
     setCurrentPage(1);
     setTrialPage(1);
   };
@@ -117,11 +138,9 @@ export default function DashboardPage() {
         .filter((p) => p.registration_id === r.id && p.status === 'terkonfirmasi')
         .sort((a, b) => b.payment_date.localeCompare(a.payment_date));
       const latest = confirmedPays[0];
-      const baseDate = latest ? new Date(latest.payment_date) : new Date(r.created_at);
-      const months = latest?.duration_months ?? 1;
-      const endDate = new Date(baseDate);
-      endDate.setMonth(endDate.getMonth() + months);
-      const daysLeft = Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+      const startDate = latest?.payment_date || jakartaDate(new Date(r.created_at));
+      const endDate = addMonths(startDate, latest?.duration_months ?? 1);
+      const daysLeft = (Date.parse(endDate) - Date.parse(today)) / 86400000;
       return {
         id: `reg-${r.id}`,
         regId: r.id,
@@ -130,8 +149,8 @@ export default function DashboardPage() {
         childName: r.child_name,
         parentName: r.parent_name,
         whatsapp: r.parent_whatsapp,
-        startDate: baseDate.toISOString().slice(0, 10),
-        endDate: endDate.toISOString().slice(0, 10),
+        startDate,
+        endDate,
         daysLeft,
       };
     })
@@ -140,9 +159,9 @@ export default function DashboardPage() {
   const trialExpiring = freeTrials
     .filter((t) => t.status === 'terkonfirmasi' || t.status === 'sedang_berjalan' || t.status === 'menunggu_konfirmasi')
     .map((t) => {
-      const start = t.trial_period_start ? new Date(t.trial_period_start) : new Date(t.created_at);
-      const end = t.trial_period_end ? new Date(t.trial_period_end) : new Date(start.getTime() + 7 * 86400 * 1000);
-      const daysLeft = Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+      const startDate = t.trial_period_start || jakartaDate(new Date(t.created_at));
+      const endDate = t.trial_period_end || addDays(startDate, 6);
+      const daysLeft = (Date.parse(endDate) - Date.parse(today)) / 86400000;
       return {
         id: `trl-${t.id}`,
         regId: null as string | null,
@@ -151,8 +170,8 @@ export default function DashboardPage() {
         childName: t.child_name,
         parentName: t.parent_name,
         whatsapp: t.parent_whatsapp,
-        startDate: start.toISOString().slice(0, 10),
-        endDate: end.toISOString().slice(0, 10),
+        startDate,
+        endDate,
         daysLeft,
       };
     })
@@ -205,42 +224,21 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
-            aria-label="Pilih Bulan"
-            value={selectedMonth}
-            onChange={(e) => applyMonthFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 focus:outline-none focus:border-zinc-950"
-          />
-          <input
-            type="date"
-            aria-label="Dari Tanggal"
-            value={dateFrom}
-            onChange={(e) => {
-              setSelectedMonth('');
-              setDateFrom(e.target.value);
-              setCurrentPage(1);
-              setTrialPage(1);
-            }}
-            className="h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 focus:outline-none focus:border-zinc-950"
-          />
-          <span className="text-xs text-zinc-400">s/d</span>
-          <input
-            type="date"
-            aria-label="Sampai Tanggal"
-            value={dateTo}
-            onChange={(e) => {
-              setSelectedMonth('');
-              setDateTo(e.target.value);
-              setCurrentPage(1);
-              setTrialPage(1);
-            }}
-            className="h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 focus:outline-none focus:border-zinc-950"
-          />
+          <OutlinedButton onClick={() => setFilterOpen(true)} className="h-8 px-3 text-xs">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+            </svg>
+            Filter Periode{dateFrom || dateTo ? ' (1)' : ''}
+          </OutlinedButton>
           {(dateFrom || dateTo) && (
-            <OutlinedButton onClick={resetDateFilter} className="h-8 px-2.5 text-xs">
-              Reset
-            </OutlinedButton>
+            <>
+              <span className="text-[11px] font-medium text-zinc-600 bg-zinc-100 px-2.5 py-1 rounded-md">
+                {selectedMonth ? `Bulan ${selectedMonth}` : `${dateFrom || 'Awal'} s/d ${dateTo || 'Sekarang'}`}
+              </span>
+              <OutlinedButton onClick={resetDateFilter} className="h-8 px-2.5 text-xs">
+                Reset
+              </OutlinedButton>
+            </>
           )}
         </div>
       </div>
@@ -398,8 +396,8 @@ export default function DashboardPage() {
                           href={getWhatsAppUrl(
                             item.whatsapp,
                             item.typeLabel === 'Coba Gratis'
-                              ? `Halo Bapak/Ibu ${item.parentName}, masa Coba Gratis ${item.childName} (${item.code}) akan berakhir pada ${item.endDate}. Jika anak merasa cocok, yuk lanjutkan ke Paket Anggota Pencak Silat di Golden Combat Sport!`
-                              : `Halo Bapak/Ibu ${item.parentName}, masa aktif latihan ${item.childName} (${item.code}) di Golden Combat Sport berakhir pada ${item.endDate}. Silakan melakukan perpanjangan iuran (1/3/6/12 bulan) melalui Cek Status.`
+                              ? `Halo Bapak/Ibu ${item.parentName}, masa Coba Gratis ananda ${item.childName} (${item.code}) akan berakhir pada ${item.endDate}. Jika ananda merasa cocok, yuk lanjutkan ke Paket Anggota Pencak Silat di Golden Combat Sport!`
+                              : `Halo Bapak/Ibu ${item.parentName}, masa aktif latihan ananda ${item.childName} (${item.code}) di Golden Combat Sport berakhir pada ${item.endDate}. Silakan melakukan perpanjangan iuran (1/3/6/12 bulan) melalui halaman Cek Status.`
                           )}
                           target="_blank"
                           rel="noreferrer"
@@ -725,6 +723,45 @@ export default function DashboardPage() {
             t.status,
           ],
         }))}
+      />
+      <FilterModal
+        isOpen={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        onReset={resetDateFilter}
+        activeCount={dateFrom || dateTo ? 1 : 0}
+        groups={[]}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        datePreset={datePreset}
+        onDateFromChange={(val) => {
+          setSelectedMonth('');
+          setDatePreset('');
+          setDateFrom(val);
+          setCurrentPage(1);
+          setTrialPage(1);
+        }}
+        onDateToChange={(val) => {
+          setSelectedMonth('');
+          setDatePreset('');
+          setDateTo(val);
+          setCurrentPage(1);
+          setTrialPage(1);
+        }}
+        onDatePresetSelect={applyDatePreset}
+        extra={
+          <div className="pt-2 border-t border-zinc-100">
+            <label className="block text-xs font-semibold text-zinc-700 mb-1.5">Atau Pilih Bulan Tertentu</label>
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => {
+                setDatePreset('');
+                applyMonthFilter(e.target.value);
+              }}
+              className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 focus:outline-none focus:border-zinc-950"
+            />
+          </div>
+        }
       />
     </AppLayout>
   );

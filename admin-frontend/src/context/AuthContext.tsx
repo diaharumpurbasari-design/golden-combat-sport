@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { mockActivityLogs } from '../data/mockData';
 import type { ActivityLog } from '../types';
 import { ApiHttpError, apiRequest, getApiToken, setApiToken } from '../utils/apiClient';
 
@@ -21,56 +20,7 @@ interface StoredAccount {
   user: AuthUser;
 }
 
-const DEFAULT_ACCOUNTS: Record<string, StoredAccount> = {
-  'admin@gcs.test': {
-    password: 'admin123',
-    user: {
-      id: '1',
-      name: 'Isaac Abdika Deviraldy',
-      email: 'admin@gcs.test',
-      phone: '6281807851183',
-      role: 'super_admin',
-      roleLabel: 'Super Admin',
-      initials: 'IA',
-    },
-  },
-  'karyawan@gcs.test': {
-    password: 'karyawan123',
-    user: {
-      id: '2',
-      name: 'Karyawan GCS',
-      email: 'karyawan@gcs.test',
-      phone: '6281290001122',
-      role: 'admin',
-      roleLabel: 'Admin',
-      initials: 'KG',
-    },
-  },
-  'superadmin@goldencs.com': {
-    password: 'master123',
-    user: {
-      id: 'usr-1',
-      name: 'Raka Pratama',
-      email: 'superadmin@goldencs.com',
-      phone: '081807851183',
-      role: 'super_admin',
-      roleLabel: 'Super Admin',
-      initials: 'SA',
-    },
-  },
-  'admin@goldencs.com': {
-    password: 'admin123',
-    user: {
-      id: 'usr-2',
-      name: 'Sari Dewi',
-      email: 'admin@goldencs.com',
-      phone: '081234567890',
-      role: 'admin',
-      roleLabel: 'Admin',
-      initials: 'AD',
-    },
-  },
-};
+const DEFAULT_ACCOUNTS: Record<string, StoredAccount> = {};
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -115,10 +65,10 @@ function loadStoredUser(): AuthUser | null {
 function loadLogs(): ActivityLog[] {
   try {
     const raw = localStorage.getItem(STORAGE_LOGS_KEY);
-    if (!raw) return mockActivityLogs;
+    if (!raw) return [];
     return JSON.parse(raw) as ActivityLog[];
   } catch {
-    return mockActivityLogs;
+    return [];
   }
 }
 
@@ -140,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           detail.users!.forEach((u) => {
             const key = u.email.toLowerCase();
             next[key] = {
-              password: prev[key]?.password ?? 'admin123',
+              password: prev[key]?.password ?? '',
               active: u.active !== false,
               user: {
                 id: u.id,
@@ -195,7 +145,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Fallback offline jika server Laravel tidak aktif
     const entry = accounts[normalized];
-    if (!entry || entry.active === false || entry.password !== password) {
+    if (!entry || entry.active === false || !entry.password || entry.password !== password) {
       return false;
     }
     setApiToken(null);
@@ -298,7 +248,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const next = {
         ...prev,
         [normalized]: {
-          password: password || existing?.password || 'admin123',
+          password: password || existing?.password || '',
           active,
           user: { ...authUser, email: normalized },
         },

@@ -1,35 +1,16 @@
 import type { ExtendedPayment, ExtendedRegistration } from '../context/DataContext';
-import { formatCurrency, formatDateTime, formatPackage, formatPaymentMethod } from '../utils/formatters';
+import { formatCurrency, formatDateTime, formatPaymentMethod } from '../utils/formatters';
+import { receiptDetails } from '../utils/receipt';
 
 interface StrukCardProps {
   payment: ExtendedPayment;
   registration?: ExtendedRegistration;
 }
 
-function formatIsoReceiptDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function computeActiveEnd(iso: string, months: number): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '-';
-  d.setMonth(d.getMonth() + months);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 export default function StrukCard({ payment, registration }: StrukCardProps) {
   const isApproved = payment.status === 'terkonfirmasi';
   const duration = payment.duration_months ?? 1;
-  const includeReg = payment.payment_type === 'registrasi_iuran_pertama';
-  const registrasiFee = includeReg ? 150000 : 0;
-  const monthlyFee = registration?.package === 'paket_2' ? 250000 : 150000;
-  const subtotalIuran = monthlyFee * duration;
-  const subtotalAll = registrasiFee + subtotalIuran;
-  const diskon = payment.discount_amount ?? 0;
+  const { items, subtotal, discount, status, date } = receiptDetails(payment);
   const totalBayar = payment.amount;
   const dibayar = isApproved ? totalBayar : 0;
   const sisaBayar = Math.max(0, totalBayar - dibayar);
@@ -65,13 +46,7 @@ export default function StrukCard({ payment, registration }: StrukCardProps) {
         </div>
         <div className="flex justify-between gap-2">
           <span className="text-zinc-500">Tgl Bayar</span>
-          <span className="text-right tabular-nums">{formatIsoReceiptDate(payment.created_at)}</span>
-        </div>
-        <div className="flex justify-between gap-2">
-          <span className="text-zinc-500">Masa Aktif</span>
-          <span className="text-right tabular-nums">
-            {payment.created_at.slice(0, 10)} s/d {computeActiveEnd(payment.created_at, duration)}
-          </span>
+          <span className="text-right tabular-nums">{date}</span>
         </div>
         <div className="flex justify-between gap-2">
           <span className="text-zinc-500">Admin</span>
@@ -81,34 +56,25 @@ export default function StrukCard({ payment, registration }: StrukCardProps) {
 
       {/* Rincian Layanan / Paket */}
       <div className="py-3 space-y-2 border-b border-dashed border-zinc-300">
-        <div>
-          <p className="font-semibold text-zinc-950">
-            {registration?.martial_art ?? 'Pencak Silat'} — {registration ? formatPackage(registration.package) : 'Iuran Latihan'}
-          </p>
-          <div className="flex justify-between text-zinc-700 mt-0.5">
-            <span>{duration} Bulan ({duration} × {formatCurrency(monthlyFee)})</span>
-            <span className="tabular-nums">{formatCurrency(subtotalIuran)}</span>
+        {items.map((item, i) => (
+          <div key={i} className="flex justify-between gap-2 text-zinc-700">
+            <span>{item.nama}</span>
+            <span className="tabular-nums whitespace-nowrap">{formatCurrency(item.jumlah)}</span>
           </div>
-        </div>
-        {includeReg && (
-          <div className="flex justify-between text-zinc-700">
-            <span>Biaya Registrasi Awal (1×)</span>
-            <span className="tabular-nums">{formatCurrency(registrasiFee)}</span>
-          </div>
-        )}
+        ))}
       </div>
 
       {/* Subtotal & Diskon */}
       <div className="py-2.5 space-y-1 border-b border-dashed border-zinc-300">
         <div className="flex justify-between">
           <span className="text-zinc-600">Subtotal</span>
-          <span className="tabular-nums">{formatCurrency(subtotalAll)}</span>
+          <span className="tabular-nums">{formatCurrency(subtotal)}</span>
         </div>
         <div className="flex justify-between">
           <span className="text-zinc-600">
-            Diskon Beasiswa{payment.discount_reason ? ` (${payment.discount_reason})` : ''}
+            Diskon{payment.discount_reason ? ` (${payment.discount_reason})` : ''}
           </span>
-          <span className="tabular-nums">{diskon > 0 ? `- ${formatCurrency(diskon)}` : '0'}</span>
+          <span className="tabular-nums">{discount > 0 ? `- ${formatCurrency(discount)}` : '0'}</span>
         </div>
       </div>
 
@@ -132,7 +98,7 @@ export default function StrukCard({ payment, registration }: StrukCardProps) {
         <div className="flex justify-between pt-0.5">
           <span className="text-zinc-600">Status</span>
           <span className={isApproved ? 'font-bold text-emerald-700' : 'font-bold text-amber-700'}>
-            {isApproved ? 'LUNAS / DISETUJUI' : 'MENUNGGU VERIFIKASI'}
+            {status}
           </span>
         </div>
       </div>

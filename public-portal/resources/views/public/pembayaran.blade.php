@@ -5,7 +5,7 @@
 
 @section('content')
 @php
-    $menunggu = $pendaftar->pembayaran->firstWhere('status', 'Menunggu Konfirmasi');
+    $menunggu = $pendaftar->pembayaran->where('invoice_id', $invoice?->id)->firstWhere('status', 'Menunggu Konfirmasi');
     $lunas = $invoice && $invoice->status === 'Lunas';
 @endphp
 <section class="section">
@@ -16,6 +16,7 @@
 
         @if (session('success'))<x-alert type="success">{{ session('success') }}</x-alert>@endif
         @if (session('error'))<x-alert type="danger">{{ session('error') }}</x-alert>@endif
+        @if ($errors->any())<x-alert type="danger">{{ $errors->first() }}</x-alert>@endif
 
         @if (! $invoice)
             <x-alert type="warning">Invoice belum tersedia. Silakan hubungi admin.</x-alert>
@@ -28,22 +29,47 @@
                 @foreach ($invoice->items as $item)
                     <div class="d-flex justify-content-between py-2" style="border-bottom:1px solid var(--gcs-line);font-size:.9rem"><span>{{ $item['nama'] }}</span><span>{{ \App\Helpers\Gcs::rupiah($item['jumlah']) }}</span></div>
                 @endforeach
+                @if ($invoice->diskon > 0)
+                    <div class="d-flex justify-content-between py-2"><span>Diskon</span><span>− {{ \App\Helpers\Gcs::rupiah($invoice->diskon) }}</span></div>
+                @endif
                 <div class="d-flex justify-content-between pt-3"><strong>Total</strong><strong style="font-family:var(--font-display);font-size:1.6rem">{{ \App\Helpers\Gcs::rupiah($invoice->total) }}</strong></div>
-                <a href="{{ route('invoice.show', $pendaftar->token) }}" class="btn-gcs-light sm mt-2"><i class="bi bi-printer"></i> Lihat / cetak invoice</a>
+                @if (!$lunas && !$menunggu)
+                    @php
+                        $batasBayar = \Carbon\Carbon::parse($invoice->diterbitkan_at)->timezone('Asia/Jakarta')->addHours(24);
+                        $lewatBatas = now()->timezone('Asia/Jakarta')->greaterThan($batasBayar);
+                    @endphp
+                    <div class="mt-3 px-3 py-2 rounded-3 d-flex align-items-start gap-2" style="background:{{ $lewatBatas ? '#fef2f2' : '#fffbeb' }};border:1px solid {{ $lewatBatas ? '#fecaca' : '#fde68a' }};font-size:.82rem;color:{{ $lewatBatas ? '#991b1b' : '#92400e' }}">
+                        <i class="bi {{ $lewatBatas ? 'bi-exclamation-circle' : 'bi-clock' }}" style="margin-top:2px"></i>
+                        <span>
+                            @if ($lewatBatas)
+                                Telah melewati batas <strong>1×24 jam</strong> ({{ \App\Helpers\Gcs::tanggal($batasBayar) }}, {{ $batasBayar->format('H.i') }} WIB). Data Anda <strong>tetap tersimpan</strong> — silakan tetap unggah bukti atau hubungi admin.
+                            @else
+                                Batas pembayaran <strong>1×24 jam</strong>: s/d <strong>{{ \App\Helpers\Gcs::tanggal($batasBayar) }}, {{ $batasBayar->format('H.i') }} WIB</strong>. Data tetap tersimpan jika melewati batas.
+                            @endif
+                        </span>
+                    </div>
+                @endif
+                <a href="{{ route('invoice.show', $pendaftar->token) }}" class="btn-gcs-light sm mt-3"><i class="bi bi-printer"></i> Lihat / cetak invoice</a>
             </div>
 
-            @if ($lunas)
+            @if (! $pendaftar->memakaiKuota())
+                <x-alert type="warning">Pendaftaran ini tidak dapat menerima pembayaran. Silakan hubungi admin.</x-alert>
+            @elseif ($lunas)
                 <x-alert type="success">Pembayaran sudah terkonfirmasi. Status pendaftaran: <strong>{{ $pendaftar->status }}</strong>. Admin akan menghubungi Anda untuk jadwal latihan.</x-alert>
             @elseif ($menunggu)
                 <x-alert type="warning">Pembayaran {{ $menunggu->metode === 'tunai' ? 'tunai' : 'transfer' }} Anda <strong>sedang menunggu konfirmasi admin</strong> ({{ $menunggu->no_pembayaran }}).</x-alert>
+            @elseif (! $pengaturan->transfer_aktif && ! $pengaturan->tunai_aktif)
+                <x-alert type="warning">Belum ada metode pembayaran aktif. Silakan hubungi admin.</x-alert>
             @else
-                @php($ditolak = $pendaftar->pembayaran->where('status', 'Ditolak')->last())
+                @php($ditolak = $pendaftar->pembayaran->where('invoice_id', $invoice->id)->where('status', 'Ditolak')->sortBy('id')->last())
                 @if ($ditolak)
                     <x-alert type="danger">Pembayaran sebelumnya ditolak. Alasan: {{ $ditolak->catatan ?: 'bukti tidak sesuai' }}. Silakan kirim ulang.</x-alert>
                 @endif
 
-                <form method="POST" action="{{ route('pembayaran.store', $pendaftar->token) }}" enctype="multipart/form-data" class="form-shell gcs-form" novalidate>
+                <form method="POST" action="{{ route('pembayaran.store', $pendaftar->token) }}" enctype="multipart/form-data" class="form-shell gcs-form" novalidate data-once>
                     @csrf
+                    <input type="hidden" name="invoice_id" value="{{ $invoice->id }}">
+                    <input type="hidden" name="total_invoice" value="{{ $invoice->total }}">
                     <label class="form-label">Pilih Metode Pembayaran <span class="req">*</span></label>
                     <div class="opt-grid mb-3 @error('metode') is-invalid @enderror">
                         @if ($pengaturan->transfer_aktif)
@@ -55,6 +81,7 @@
                     </div>
                     @error('metode')<div class="invalid-feedback">{{ $message }}</div>@enderror
 
+                    @if ($pengaturan->transfer_aktif)
                     <div data-metode-panel="transfer" style="display:{{ old('metode') === 'transfer' ? 'block' : 'none' }}">
                         <div class="summary-box mb-3">
                             @if ($pengaturan->no_rekening)
@@ -76,6 +103,8 @@
                         @error('bukti')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
                     </div>
 
+                    @endif
+                    @if ($pengaturan->tunai_aktif)
                     <div data-metode-panel="tunai" style="display:{{ old('metode') === 'tunai' ? 'block' : 'none' }}">
                         <div class="summary-box">
                             <strong>Cara bayar tunai</strong><br>
@@ -84,6 +113,7 @@
                         </div>
                     </div>
 
+                    @endif
                     <div class="form-nav">
                         <a href="{{ route('register.success', $pendaftar->token) }}" class="muted" style="font-size:.85rem">&larr; Kembali</a>
                         <button type="submit" class="btn-gcs lg">Kirim Pembayaran <i class="bi bi-arrow-up-right"></i></button>

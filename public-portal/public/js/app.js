@@ -97,17 +97,26 @@
 
         var sesiHari = function (dow) { return jadwal.filter(function (j) { return Number(j.hari_ke) === dow; }); };
 
+        var escHtml = function (val) {
+            return String(val == null ? '' : val)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        };
+
         var tampilAgenda = function (tgl) {
             if (!agenda) { return; }
             var sesi = sesiHari(tgl.getDay());
             var judul = hariNama[tgl.getDay()] + ', ' + tgl.getDate() + ' ' + bulanNama[tgl.getMonth()] + ' ' + tgl.getFullYear();
-            var html = '<h4>Detail Agenda</h4><div class="muted" style="font-size:.8rem">' + judul + '</div>';
+            var html = '<h4>Detail Agenda</h4><div class="muted" style="font-size:.8rem">' + escHtml(judul) + '</div>';
             if (!sesi.length) {
                 html += '<p class="empty">Tidak ada sesi latihan pada tanggal ini.</p>';
             } else {
                 sesi.forEach(function (s) {
-                    html += '<div class="agenda-item"><div class="t">' + s.jam + '</div><div class="d"><strong>' + s.label + '</strong><br>' +
-                        (s.usia ? s.usia + '<br>' : '') + (s.lokasi || '') + '</div></div>';
+                    html += '<div class="agenda-item"><div class="t">' + escHtml(s.jam) + '</div><div class="d"><strong>' + escHtml(s.label) + '</strong><br>' +
+                        (s.usia ? escHtml(s.usia) + '<br>' : '') + escHtml(s.lokasi || '') + '</div></div>';
                 });
             }
             agenda.innerHTML = html;
@@ -221,6 +230,22 @@
                     if (el.required && !el.checked) { pesan = 'Centang kotak persetujuan untuk melanjutkan'; }
                 } else if (el.required && !String(el.value).trim()) {
                     pesan = el.tagName === 'SELECT' ? 'Silakan pilih ' + labelOf(el).toLowerCase() : labelOf(el) + ' wajib diisi';
+                } else if (el.name === 'kode_pos' && el.value && !/^[0-9]{5}$/.test(String(el.value).trim())) {
+                    pesan = 'Kode pos harus tepat 5 digit angka';
+                } else if (el.name === 'tanggal_lahir' && el.value) {
+                    var dobDate = new Date(el.value + 'T00:00:00');
+                    var today = new Date(); today.setHours(0, 0, 0, 0);
+                    var maxDob = new Date(today.getFullYear() - 6, today.getMonth(), today.getDate());
+                    var minDob = new Date(today.getFullYear() - 16, today.getMonth(), today.getDate() + 1);
+                    if (isNaN(dobDate.getTime())) {
+                        pesan = 'Tanggal lahir tidak valid';
+                    } else if (dobDate > maxDob) {
+                        pesan = 'Usia calon siswa minimal 6 tahun sesuai ketentuan program';
+                    } else if (dobDate < minDob) {
+                        pesan = 'Usia calon siswa maksimal 15 tahun sesuai ketentuan program';
+                    }
+                } else if ((el.name === 'rt' || el.name === 'rw') && el.value && String(el.value).trim().length > 5) {
+                    pesan = labelOf(el) + ' maksimal 5 karakter';
                 } else if (el.name === 'whatsapp' && el.value && !/^[0-9]{10,15}$/.test(el.value.replace(/\D+/g, ''))) {
                     pesan = 'Nomor WhatsApp tidak valid (10–15 angka)';
                 } else if (!el.checkValidity()) {
@@ -253,15 +278,45 @@
             el.addEventListener('change', hapus);
         });
 
-        // Cek saat menekan kirim / Enter; jangan loncat ke server sebelum langkah terakhir
+        // Cek semua langkah mulai dari awal; jika ada error di Data Anak/Orang Tua langsung loncat ke sana
         form.addEventListener('submit', function (e) {
+            for (var i = 0; i < steps.length; i++) {
+                if (i < current) {
+                    var stepOk = true;
+                    $$('input, select, textarea', steps[i]).forEach(function (el) {
+                        if (el.type === 'hidden' || el.disabled) { return; }
+                        if (el.type === 'radio') {
+                            var grp = $$('input[name="' + el.name + '"]', steps[i]);
+                            if (el.required && !grp.some(function (r) { return r.checked; })) { stepOk = false; }
+                        } else if (el.required && !String(el.value).trim()) {
+                            stepOk = false;
+                        } else if (el.name === 'kode_pos' && el.value && !/^[0-9]{5}$/.test(String(el.value).trim())) {
+                            stepOk = false;
+                        } else if (el.name === 'tanggal_lahir' && el.value) {
+                            var d = new Date(el.value + 'T00:00:00');
+                            var td = new Date(); td.setHours(0, 0, 0, 0);
+                            var mx = new Date(td.getFullYear() - 6, td.getMonth(), td.getDate());
+                            var mn = new Date(td.getFullYear() - 16, td.getMonth(), td.getDate() + 1);
+                            if (isNaN(d.getTime()) || d > mx || d < mn) { stepOk = false; }
+                        } else if (el.name === 'whatsapp' && el.value && !/^[0-9]{10,15}$/.test(el.value.replace(/\D+/g, ''))) {
+                            stepOk = false;
+                        }
+                    });
+                    if (!stepOk) {
+                        e.preventDefault();
+                        show(i);
+                        valid(steps[i]);
+                        return;
+                    }
+                }
+            }
             if (!valid(steps[current])) { e.preventDefault(); return; }
             if (current < steps.length - 1) { e.preventDefault(); show(current + 1); }
         });
 
         var rupiah = function (n) { return 'Rp' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); };
         var ringkasan = function () {
-            var prog = $('input[name="program_id"]:checked', form);
+            var prog = $('input[name="program_id"]:checked, input[type="hidden"][name="program_id"]', form);
             var paket = $('input[name="paket"]:checked', form);
             var elProg = $('[data-sum-program]'); var elPaket = $('[data-sum-paket]');
             var elReg = $('[data-sum-reg]'); var elTotal = $('[data-sum-total]');
@@ -283,6 +338,20 @@
             if (idx >= 0) { show(idx); }
         } else { show(0); window.scrollTo(0, 0); }
     }
+
+    $$('form[data-once]').forEach(function (target) {
+        var button = target.querySelector('button[type="submit"]');
+        target.addEventListener('submit', function (event) {
+            if (event.defaultPrevented) { return; }
+            if (target.hasAttribute('aria-busy')) { event.preventDefault(); return; }
+            target.setAttribute('aria-busy', 'true');
+            if (button) { button.disabled = true; }
+        });
+        window.addEventListener('pageshow', function () {
+            target.removeAttribute('aria-busy');
+            if (button) { button.disabled = false; }
+        });
+    });
 
     /* ---------- Salin nomor registrasi ---------- */
     $$('[data-copy]').forEach(function (btn) {
